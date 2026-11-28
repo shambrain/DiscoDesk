@@ -1,0 +1,20 @@
+[package]
+name = "dd-platform"
+description = "DiscoDesk platform adapters: read-only desktop wallpaper discovery and capability reporting."
+publish = false
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+thiserror = { workspace = true }
+serde = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true }

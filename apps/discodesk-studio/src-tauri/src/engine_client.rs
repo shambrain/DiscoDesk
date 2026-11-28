@@ -231,6 +231,15 @@ impl<C: Connector> EngineClient<C> {
     /// A transport failure drops the connection so the next call reconnects,
     /// rather than reusing a stream that is known to be broken.
     fn request(&self, command: Command) -> Result<ResponseEnvelope, IpcError> {
+        self.request_with(command, None)
+    }
+
+    /// Sends one command with an optional payload.
+    fn request_with(
+        &self,
+        command: Command,
+        payload: Option<serde_json::Value>,
+    ) -> Result<ResponseEnvelope, IpcError> {
         let mut state = self.lock();
 
         let request_id = state.next_request_id;
@@ -241,7 +250,7 @@ impl<C: Connector> EngineClient<C> {
             None => self.connector.connect()?,
         };
 
-        match exchange(connection.as_mut(), request_id, command) {
+        match exchange(connection.as_mut(), request_id, command, payload) {
             Ok(response) => {
                 state.connection = Some(connection);
                 Ok(response)
@@ -251,6 +260,23 @@ impl<C: Connector> EngineClient<C> {
                 Err(err)
             }
         }
+    }
+
+    /// Sends a command and returns its result object, turning an engine error into
+    /// an error rather than an empty success.
+    fn request_result(
+        &self,
+        command: Command,
+        payload: Option<serde_json::Value>,
+    ) -> Result<serde_json::Value, IpcError> {
+        let response = self.request_with(command, payload)?;
+        if let Some(error) = &response.error {
+            return Err(IpcError::MalformedPayload(format!(
+                "engine error {}: {}",
+                error.code, error.message
+            )));
+        }
+        Ok(response.result.unwrap_or(serde_json::Value::Null))
     }
 
     /// Asks the engine for live audio telemetry.
@@ -274,6 +300,100 @@ impl<C: Connector> EngineClient<C> {
         Ok(response.result.unwrap_or(serde_json::Value::Null))
     }
 
+    /// The desktop wallpaper Windows is showing, as reported by the engine.
+    ///
+    /// # Errors
+    ///
+    /// Returns the transport or protocol error from the exchange.
+    pub fn wallpapers(&self) -> Result<serde_json::Value, IpcError> {
+        self.request_result(Command::GetWallpapers, None)
+    }
+
+    /// The current wallpaper analysis, cache status and confidence.
+    ///
+    /// # Errors
+    ///
+    /// Returns the transport or protocol error from the exchange.
+    pub fn analysis(&self) -> Result<serde_json::Value, IpcError> {
+        self.request_result(Command::GetAnalysis, None)
+    }
+
+    /// Asks the engine to load and analyse a discovered wallpaper.
+    ///
+    /// # Errors
+    ///
+    /// Returns the transport or protocol error from the exchange.
+    pub fn select_wallpaper(
+        &self,
+        source: &str,
+        monitor_id: Option<&str>,
+    ) -> Result<serde_json::Value, IpcError> {
+        let payload = dd_ipc::SelectWallpaperPayload {
+            source: source.to_owned(),
+            monitor_id: monitor_id.map(str::to_owned),
+        };
+        payload.validate()?;
+        self.request_result(
+            Command::SelectWallpaper,
+            Some(serde_json::to_value(&payload).map_err(|err| {
+                IpcError::MalformedPayload(format!("could not encode the selection: {err}"))
+            })?),
+        )
+    }
+
+    /// Re-runs analysis of the loaded wallpaper, ignoring the cache.
+    ///
+    /// # Errors
+    ///
+    /// Returns the transport or protocol error from the exchange.
+    pub fn analyze_wallpaper(&self) -> Result<serde_json::Value, IpcError> {
+        self.request_result(Command::AnalyzeWallpaper, None)
+    }
+
+    /// Applies render settings.
+    ///
+    /// # Errors
+    ///
+    /// Returns the transport or protocol error from the exchange, or a validation
+    /// error when the requested values are outside the contract.
+    pub fn set_render_settings(
+        &self,
+        settings: &dd_ipc::SetRenderSettingsPayload,
+    ) -> Result<serde_json::Value, IpcError> {
+        settings.validate()?;
+        self.request_result(
+            Command::SetRenderSettings,
+            Some(serde_json::to_value(settings).map_err(|err| {
+                IpcError::MalformedPayload(format!("could not encode the settings: {err}"))
+            })?),
+        )
+    }
+
+    /// Renderer state, adapter and frame timings.
+    ///
+    /// # Errors
+    ///
+    /// Returns the transport or protocol error from the exchange.
+    pub fn render_telemetry(&self) -> Result<serde_json::Value, IpcError> {
+        self.request_result(Command::GetRenderTelemetry, None)
+    }
+
+    /// One preview frame rendered by the engine's GPU renderer.
+    ///
+    /// # Errors
+    ///
+    /// Returns the transport or protocol error from the exchange.
+    pub fn preview_frame(&self, quality: Option<u8>) -> Result<serde_json::Value, IpcError> {
+        let payload = dd_ipc::GetPreviewFramePayload { quality };
+        payload.validate()?;
+        self.request_result(
+            Command::GetPreviewFrame,
+            Some(serde_json::to_value(payload).map_err(|err| {
+                IpcError::MalformedPayload(format!("could not encode the preview request: {err}"))
+            })?),
+        )
+    }
+
     /// Asks the engine for its status and classifies the outcome.
     #[must_use]
     pub fn status(&self) -> EngineView {
@@ -289,8 +409,10 @@ fn exchange(
     transport: &mut dyn Transport,
     request_id: u64,
     command: Command,
+    payload: Option<serde_json::Value>,
 ) -> Result<ResponseEnvelope, IpcError> {
-    let envelope = RequestEnvelope::new(request_id, command);
+    let mut envelope = RequestEnvelope::new(request_id, command);
+    envelope.payload = payload;
     let payload = serde_json::to_vec(&envelope).map_err(|err| {
         IpcError::MalformedPayload(format!("could not encode the request: {err}"))
     })?;
@@ -736,7 +858,8 @@ mod tests {
         // shutdown path, and this test fails loudly if one is ever added
         // without reconsidering docs/ADR/0001.
         let mut transport = ScriptedTransport::new(vec![Ok(status_payload("IdleReady"))]);
-        exchange(&mut transport, 1, Command::GetEngineStatus).expect("exchange should succeed");
+        exchange(&mut transport, 1, Command::GetEngineStatus, None)
+            .expect("exchange should succeed");
 
         assert_eq!(
             transport.sent_commands(),

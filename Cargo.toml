@@ -5,10 +5,13 @@ members = [
     "apps/discodesk-telemetry",
     "apps/discodesk-studio/src-tauri",
     "crates/dd-audio",
+    "crates/dd-analysis",
     "crates/dd-core",
+    "crates/dd-platform",
     "crates/dd-diagnostics",
     "crates/dd-dsp",
     "crates/dd-ipc",
+    "crates/dd-renderer",
 ]
 
 [workspace.package]
@@ -62,7 +65,26 @@ windows = { version = "0.62.2", default-features = false, features = [
     "Win32_System_Variant",
     "Win32_UI_Shell_PropertiesSystem",
     "Win32_Devices_FunctionDiscovery",
+    "Win32_UI_Shell",
 ] }
+
+# Image decoding and analysis (Gate 2). image is limited to the three formats a
+# wallpaper can realistically be; the rest of its codec set is not built.
+image = { version = "0.25.10", default-features = false, features = [
+    "jpeg",
+    "png",
+    "webp",
+] }
+sha2 = { version = "0.11.2" }
+
+# GPU rendering (Gate 2).
+wgpu = { version = "30.0.2", default-features = false, features = [
+    "std",
+    "dx12",
+    "wgsl",
+] }
+bytemuck = { version = "1.25.2", default-features = false, features = ["derive"] }
+pollster = { version = "1.0.3", default-features = false }
 
 # Tauri v2 (Studio shell only). Versions verified against crates.io on
 # 2026-11-27; see RESEARCH.md §16.3. Default features are kept because the
@@ -77,10 +99,13 @@ tauri-build = { version = "2.7.6" }
 # a wildcard. Keeping the version explicit also documents the intended version
 # of the dependency rather than leaving it implicit.
 dd-audio = { path = "crates/dd-audio", version = "0.1.0" }
+dd-analysis = { path = "crates/dd-analysis", version = "0.1.0" }
 dd-core = { path = "crates/dd-core", version = "0.1.0" }
 dd-diagnostics = { path = "crates/dd-diagnostics", version = "0.1.0" }
 dd-dsp = { path = "crates/dd-dsp", version = "0.1.0" }
 dd-ipc = { path = "crates/dd-ipc", version = "0.1.0" }
+dd-platform = { path = "crates/dd-platform", version = "0.1.0" }
+dd-renderer = { path = "crates/dd-renderer", version = "0.1.0" }
 
 [workspace.lints.rust]
 # `unsafe_op_in_unsafe_fn` keeps every unsafe block explicit inside unsafe fns.

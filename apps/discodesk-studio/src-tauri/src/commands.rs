@@ -56,6 +56,138 @@ pub async fn audio_telemetry(state: State<'_, StudioState>) -> Result<serde_json
     .map_err(|err| format!("audio telemetry task failed: {err}"))?
 }
 
+/// Runs one blocking engine call off the async runtime.
+///
+/// Every Gate 2 command has the same shape: clone the client, forward the request
+/// on a blocking thread, convert the failure to a string. Keeping it in one helper
+/// is what stops each command slowly acquiring its own retry or error policy.
+async fn blocking<T, F>(state: &State<'_, StudioState>, action: F) -> Result<T, String>
+where
+    T: Send + 'static,
+    F: FnOnce(Arc<EngineClient<PipeConnector>>) -> Result<T, String> + Send + 'static,
+{
+    let client = Arc::clone(&state.client);
+    tauri::async_runtime::spawn_blocking(move || action(client))
+        .await
+        .map_err(|err| format!("engine task failed: {err}"))?
+}
+
+/// The desktop wallpaper each monitor is showing, as discovered by the engine.
+///
+/// # Errors
+///
+/// Returns an error string when the exchange fails.
+#[tauri::command]
+pub async fn wallpapers(state: State<'_, StudioState>) -> Result<serde_json::Value, String> {
+    blocking(&state, |client| {
+        client.wallpapers().map_err(|err| err.to_string())
+    })
+    .await
+}
+
+/// The analysis of the loaded wallpaper, including cache status and confidence.
+///
+/// # Errors
+///
+/// Returns an error string when the exchange fails.
+#[tauri::command]
+pub async fn wallpaper_analysis(
+    state: State<'_, StudioState>,
+) -> Result<serde_json::Value, String> {
+    blocking(&state, |client| {
+        client.analysis().map_err(|err| err.to_string())
+    })
+    .await
+}
+
+/// Asks the engine to load and analyse a wallpaper source.
+///
+/// # Errors
+///
+/// Returns an error string when the exchange fails.
+#[tauri::command]
+pub async fn select_wallpaper(
+    state: State<'_, StudioState>,
+    source: String,
+    monitor_id: Option<String>,
+) -> Result<serde_json::Value, String> {
+    blocking(&state, move |client| {
+        client
+            .select_wallpaper(&source, monitor_id.as_deref())
+            .map_err(|err| err.to_string())
+    })
+    .await
+}
+
+/// Re-runs analysis of the loaded wallpaper, ignoring the cache.
+///
+/// # Errors
+///
+/// Returns an error string when the exchange fails.
+#[tauri::command]
+pub async fn analyze_wallpaper(state: State<'_, StudioState>) -> Result<serde_json::Value, String> {
+    blocking(&state, |client| {
+        client.analyze_wallpaper().map_err(|err| err.to_string())
+    })
+    .await
+}
+
+/// Applies render settings supplied by the UI.
+///
+/// The payload is validated against the protocol contract here as well as in the
+/// engine: the Studio is a separate process and must not rely on the engine being
+/// the only thing that can send it bad values.
+///
+/// # Errors
+///
+/// Returns an error string for a malformed or out-of-range payload, or when the
+/// exchange fails.
+#[tauri::command]
+pub async fn set_render_settings(
+    state: State<'_, StudioState>,
+    settings: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    let payload: dd_ipc::SetRenderSettingsPayload = serde_json::from_value(settings)
+        .map_err(|err| format!("render settings are not valid: {err}"))?;
+    payload.validate().map_err(|err| err.to_string())?;
+    blocking(&state, move |client| {
+        client
+            .set_render_settings(&payload)
+            .map_err(|err| err.to_string())
+    })
+    .await
+}
+
+/// Renderer state, adapter and frame timings.
+///
+/// # Errors
+///
+/// Returns an error string when the exchange fails.
+#[tauri::command]
+pub async fn render_telemetry(state: State<'_, StudioState>) -> Result<serde_json::Value, String> {
+    blocking(&state, |client| {
+        client.render_telemetry().map_err(|err| err.to_string())
+    })
+    .await
+}
+
+/// One preview frame rendered by the engine's GPU renderer.
+///
+/// # Errors
+///
+/// Returns an error string when the engine is still analysing, has no adapter, or
+/// the exchange fails.
+#[tauri::command]
+pub async fn preview_frame(
+    state: State<'_, StudioState>,
+    quality: Option<u8>,
+) -> Result<serde_json::Value, String> {
+    blocking(&state, move |client| {
+        client.preview_frame(quality).map_err(|err| err.to_string())
+    })
+    .await
+}
+
 /// Returns the endpoint the Studio is configured to use, for diagnostics.
 #[tauri::command]
 #[must_use]

@@ -1,0 +1,1097 @@
+//! The analysis pipeline: source bytes in, cached [`AnalysisResult`] out.
+//!
+//! # Order of work
+//!
+//! ```text
+//! read file (bounded)  ->  stat again, changed?  ->  sha256
+//!   ->  cache key       ->  cache hit?  ->  done
+//!   ->  decode (guarded) ->  downsample ->  maps ->  palette ->  cache write
+//! ```
+//!
+//! The cache check happens **before** decoding, so a repeated load of a 4K
+//! wallpaper costs a hash and a file read rather than a decode and a full set of
+//! maps.
+//!
+//! # Why the key is not the path
+//!
+//! See [`crate::cache`]. A path key would miss when the user moves a file and
+//! collide when two users have `wallpaper.jpg`. The key is the content hash plus
+//! everything that changes the output.
+
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Instant;
+
+use serde::{Deserialize, Serialize};
+
+use crate::cache::{AnalysisCache, CachedEntry};
+use crate::decode::{DecodedImage, decode};
+use crate::error::AnalysisError;
+use crate::heuristic::LuminanceHeuristic;
+use crate::maps::{
+    DepthInfo, DepthSource, MapPlane, VisualMaps, build_maps, downsample_to, palette,
+};
+
+pub use crate::heuristic::DepthEstimator;
+
+/// Bumped whenever the produced values change meaning. Part of the cache key.
+///
+/// v1: Gate 2 initial maps, heuristic depth, coarse-quantised palette.
+/// v2: subject protection amplified and particle-safe reweighted toward flatness.
+/// v3: detail is measured against the image's own 90th-percentile edge magnitude,
+///     because an absolute threshold protected 0.3% of a real soft-edged wallpaper.
+pub const PIPELINE_VERSION: u32 = 3;
+
+/// Refuse sources larger than this on disk.
+///
+/// A wallpaper is never 64 MiB. Refusing early keeps a mis-selected video or disk
+/// image from being read into memory.
+pub const MAX_SOURCE_BYTES: u64 = 64 * 1024 * 1024;
+
+/// Knobs that change the produced result, and therefore the cache key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AnalysisSettings {
+    /// Width of the analysis maps. Height follows the source aspect ratio.
+    ///
+    /// 320 keeps the seven planes at roughly 320x180x7 = 400 KiB for a 16:9 image,
+    /// which is cheap to cache, upload and sample, while still describing a 4K
+    /// wallpaper's composition far better than a 64-wide thumbnail.
+    pub map_width: u32,
+    /// Number of palette entries to keep.
+    pub palette_colours: usize,
+}
+
+impl Default for AnalysisSettings {
+    fn default() -> Self {
+        Self {
+            map_width: 320,
+            palette_colours: 8,
+        }
+    }
+}
+
+impl AnalysisSettings {
+    /// Rejects settings the pipeline cannot honour.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AnalysisError::DecodeFailed`] for an out-of-range map width or
+    /// palette size.
+    pub fn validate(&self) -> Result<(), AnalysisError> {
+        if !(16..=1024).contains(&self.map_width) {
+            return Err(AnalysisError::DecodeFailed(format!(
+                "map width {} is outside 16..=1024",
+                self.map_width
+            )));
+        }
+        if !(1..=32).contains(&self.palette_colours) {
+            return Err(AnalysisError::DecodeFailed(format!(
+                "palette size {} is outside 1..=32",
+                self.palette_colours
+            )));
+        }
+        Ok(())
+    }
+
+    /// The settings fingerprint folded into the cache key.
+    #[must_use]
+    pub fn fingerprint(&self) -> String {
+        format!(
+            "mapWidth={};paletteColours={}",
+            self.map_width, self.palette_colours
+        )
+    }
+}
+
+/// Identity of the image the result describes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceInfo {
+    /// Lowercase hex SHA-256 of the source bytes as read.
+    pub sha256: String,
+    /// Decoded width after orientation.
+    pub width: u32,
+    /// Decoded height after orientation.
+    pub height: u32,
+    /// The container the decoder reported, e.g. `jpg`.
+    pub format: String,
+    /// The EXIF orientation that was applied, 1..=8.
+    pub orientation: u16,
+    /// Bytes read from disk.
+    pub byte_len: u64,
+}
+
+/// Which analysis method produced this result.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AnalysisMethod {
+    /// Deterministic heuristics only. No model was involved.
+    Heuristic,
+    /// A local depth model ran. Not reachable at Gate 2.
+    Model,
+}
+
+/// Everything about a result except the pixel planes.
+///
+/// This is what crosses IPC. It is deliberately small: no plane data, no path.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AnalysisMeta {
+    /// The pipeline version that produced it.
+    pub pipeline_version: u32,
+    /// Source identity.
+    pub source: SourceInfo,
+    /// Which method ran.
+    pub method: AnalysisMethod,
+    /// Depth identity and confidence.
+    pub depth: DepthInfo,
+    /// Overall confidence in the visual maps, 0..=100.
+    pub confidence: u8,
+    /// Up to `palette_colours` dominant colours, most populous first.
+    pub palette: Vec<[u8; 3]>,
+    /// Mean relative luminance, 0..=1.
+    pub luminance_mean: f32,
+    /// Standard deviation of luminance, 0..=1.
+    pub contrast: f32,
+    /// Fraction of pixels the renderer should protect from particle motion.
+    pub protected_fraction: f32,
+    /// Fraction of pixels where particles are acceptable.
+    pub particle_safe_fraction: f32,
+    /// Width of the analysis maps.
+    pub maps_width: u32,
+    /// Height of the analysis maps.
+    pub maps_height: u32,
+    /// Wall-clock time spent decoding and building maps.
+    pub analysis_micros: u64,
+}
+
+/// A validated analysis: small metadata plus the pixel planes the renderer needs.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AnalysisResult {
+    /// Scalar metadata; also the IPC payload.
+    pub meta: AnalysisMeta,
+    /// The planes, at `meta.maps_width` x `meta.maps_height`.
+    pub maps: VisualMaps,
+}
+
+impl AnalysisResult {
+    /// Whether every plane matches the declared map dimensions.
+    #[must_use]
+    pub fn is_consistent(&self) -> bool {
+        let expected = (self.meta.maps_width as usize) * (self.meta.maps_height as usize);
+        self.maps.planes().all(|plane| {
+            plane.width == self.meta.maps_width
+                && plane.height == self.meta.maps_height
+                && plane.data.len() == expected
+        })
+    }
+}
+
+/// Whether a result came from the cache.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CacheStatus {
+    /// A valid entry was found and reused.
+    Hit,
+    /// No entry existed; the image was analysed.
+    Miss,
+    /// An entry existed but was corrupt or from another version; it was replaced.
+    Invalid,
+}
+
+/// The result of one analysis request.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AnalysisOutcome {
+    /// The analysis.
+    pub result: AnalysisResult,
+    /// Whether the cache served it.
+    pub cache: CacheStatus,
+    /// The content-addressed key, for diagnostics.
+    pub cache_key: String,
+}
+
+/// Whether the cache may be used for this request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CacheMode {
+    /// Reuse a valid entry when one exists.
+    UseCache,
+    /// Ignore any entry and recompute, replacing it.
+    Recompute,
+}
+
+/// Runs analysis and owns the cache.
+pub struct AnalysisPipeline {
+    cache: AnalysisCache,
+    settings: AnalysisSettings,
+    depth: Arc<dyn DepthEstimator>,
+}
+
+impl std::fmt::Debug for AnalysisPipeline {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("AnalysisPipeline")
+            .field("root", &self.cache.root())
+            .field("settings", &self.settings)
+            .field("depth_model", &self.depth.model_id())
+            .finish()
+    }
+}
+
+impl AnalysisPipeline {
+    /// Opens the cache under the user's local application-data directory.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AnalysisError::CacheUnavailable`] when no such directory exists
+    /// or cannot be created.
+    pub fn open_default(settings: AnalysisSettings) -> Result<Self, AnalysisError> {
+        Self::with_cache(AnalysisCache::open_default()?, settings)
+    }
+
+    /// Uses an already-open cache.
+    ///
+    /// # Errors
+    ///
+    /// Returns the validation error for out-of-range settings.
+    pub fn with_cache(
+        cache: AnalysisCache,
+        settings: AnalysisSettings,
+    ) -> Result<Self, AnalysisError> {
+        settings.validate()?;
+        Ok(Self {
+            cache,
+            settings,
+            depth: Arc::new(LuminanceHeuristic),
+        })
+    }
+
+    /// Replaces the depth estimator. The model identity enters the cache key.
+    #[must_use]
+    pub fn with_depth_estimator(mut self, estimator: Arc<dyn DepthEstimator>) -> Self {
+        self.depth = estimator;
+        self
+    }
+
+    /// The active settings.
+    #[must_use]
+    pub fn settings(&self) -> AnalysisSettings {
+        self.settings
+    }
+
+    /// The cache root, for diagnostics.
+    #[must_use]
+    pub fn cache_root(&self) -> &Path {
+        self.cache.root()
+    }
+
+    /// The cache key this pipeline would use for `source_bytes`.
+    #[must_use]
+    pub fn key_for(&self, source_bytes: &[u8]) -> String {
+        AnalysisCache::key(
+            source_bytes,
+            PIPELINE_VERSION,
+            &self.settings.fingerprint(),
+            self.depth.model_id(),
+            self.depth.model_version(),
+        )
+    }
+
+    /// Reads, hashes and analyses a file.
+    ///
+    /// The file is opened read-only. Its modification time and length are checked
+    /// after reading, so a file edited during the read is reported as
+    /// [`AnalysisError::SourceChanged`] instead of analysed half-old.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AnalysisError::ReadFailed`] when the path is not a readable file,
+    /// [`AnalysisError::TooManyPixels`] or [`AnalysisError::DecodeFailed`] for
+    /// unusable images, and the cache errors from [`Self::analyze_bytes`].
+    pub fn analyze_file(&self, path: &Path) -> Result<AnalysisOutcome, AnalysisError> {
+        self.analyze_file_with(path, CacheMode::UseCache)
+    }
+
+    /// As [`Self::analyze_file`], optionally ignoring an existing cache entry.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::analyze_file`].
+    pub fn analyze_file_with(
+        &self,
+        path: &Path,
+        mode: CacheMode,
+    ) -> Result<AnalysisOutcome, AnalysisError> {
+        let bytes = read_source(path)?;
+        self.analyze_bytes_with(&bytes, mode)
+    }
+
+    /// Analyses bytes already in memory.
+    ///
+    /// # Errors
+    ///
+    /// Propagates decode, pixel-budget and cache errors.
+    pub fn analyze_bytes(&self, bytes: &[u8]) -> Result<AnalysisOutcome, AnalysisError> {
+        self.analyze_bytes_with(bytes, CacheMode::UseCache)
+    }
+
+    /// As [`Self::analyze_bytes`], optionally ignoring an existing cache entry.
+    ///
+    /// # Errors
+    ///
+    /// Propagates decode, pixel-budget and cache errors.
+    pub fn analyze_bytes_with(
+        &self,
+        bytes: &[u8],
+        mode: CacheMode,
+    ) -> Result<AnalysisOutcome, AnalysisError> {
+        if bytes.is_empty() {
+            return Err(AnalysisError::EmptySource);
+        }
+        let key = self.key_for(bytes);
+        let lookup = self.lookup(&key, mode);
+        if let Lookup::Hit(result) = lookup {
+            return Ok(self.outcome(*result, CacheStatus::Hit, key));
+        }
+        // Decode happens only after the cache check, so a repeated load costs a
+        // hash and a file read rather than a decode.
+        let decoded = decode(bytes)?;
+        Ok(self.complete(bytes, &decoded, lookup.status(), key))
+    }
+
+    /// Analyses an already-decoded image.
+    ///
+    /// Used when the caller needs the pixels themselves — the renderer does, to
+    /// upload them as a texture — so decoding twice would be wasted work. The
+    /// cache check still happens first, and the decoded buffer is ignored on a hit.
+    ///
+    /// # Errors
+    ///
+    /// Propagates cache and map-building errors.
+    pub fn analyze_decoded(
+        &self,
+        bytes: &[u8],
+        decoded: &DecodedImage,
+        mode: CacheMode,
+    ) -> Result<AnalysisOutcome, AnalysisError> {
+        if !decoded.is_consistent() {
+            return Err(AnalysisError::DecodeFailed(
+                "the decoded buffer does not match its dimensions".to_owned(),
+            ));
+        }
+        let key = self.key_for(bytes);
+        let lookup = self.lookup(&key, mode);
+        if let Lookup::Hit(result) = lookup {
+            return Ok(self.outcome(*result, CacheStatus::Hit, key));
+        }
+        Ok(self.complete(bytes, decoded, lookup.status(), key))
+    }
+
+    /// Reads, analyses and **returns the decoded pixels** as well as the result.
+    ///
+    /// This is what the engine uses to produce a wallpaper texture and its
+    /// analysis in one pass. The file is read once and decoded once; on a cache hit
+    /// only the map computation is skipped.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::analyze_file`].
+    pub fn analyze_file_for_render(
+        &self,
+        path: &Path,
+        mode: CacheMode,
+    ) -> Result<AnalysisWork, AnalysisError> {
+        let bytes = read_source(path)?;
+        let key = self.key_for(&bytes);
+        let lookup = self.lookup(&key, mode);
+        // The pixels are needed for the texture even on a hit.
+        let decoded = decode(&bytes)?;
+        let outcome = match lookup {
+            Lookup::Hit(result) => self.outcome(*result, CacheStatus::Hit, key),
+            other => self.complete(&bytes, &decoded, other.status(), key),
+        };
+        Ok(AnalysisWork { outcome, decoded })
+    }
+
+    /// The cache state for `key`.
+    fn lookup(&self, key: &str, mode: CacheMode) -> Lookup {
+        if mode == CacheMode::Recompute {
+            return Lookup::Miss;
+        }
+        match self.cache.read(key) {
+            Ok(Some(entry)) => match decode_entry(&entry) {
+                Ok(result) => Lookup::Hit(Box::new(result)),
+                // A stale or damaged entry is replaced rather than surfaced as a
+                // failure: the user asked for a wallpaper, not for a cache.
+                Err(_) => Lookup::Invalid,
+            },
+            Ok(None) => Lookup::Miss,
+            Err(_) => Lookup::Invalid,
+        }
+    }
+
+    /// Computes, stores and wraps a result for an already-decoded image.
+    fn complete(
+        &self,
+        bytes: &[u8],
+        decoded: &DecodedImage,
+        status: CacheStatus,
+        key: String,
+    ) -> AnalysisOutcome {
+        let result = self.compute_from_decoded(bytes, decoded);
+        self.store(&key, &result);
+        self.outcome(result, status, key)
+    }
+
+    fn outcome(&self, result: AnalysisResult, cache: CacheStatus, key: String) -> AnalysisOutcome {
+        AnalysisOutcome {
+            result,
+            cache,
+            cache_key: key,
+        }
+    }
+
+    fn store(&self, key: &str, result: &AnalysisResult) {
+        // A cache write failure must not fail the analysis the user asked for:
+        // the wallpaper still needs to render. The miss shows up as a slower next
+        // load, which the caller reports through `cacheRoot` diagnostics.
+        if let Ok(entry) = encode_entry(result) {
+            let _ = self.cache.write(key, &entry);
+        }
+    }
+
+    fn compute_from_decoded(&self, bytes: &[u8], decoded: &DecodedImage) -> AnalysisResult {
+        let started = Instant::now();
+        let (small, map_width, map_height) = downsample_to(
+            &decoded.rgb,
+            decoded.width,
+            decoded.height,
+            self.settings.map_width,
+        );
+        let maps = build_maps(&small, map_width, map_height);
+
+        let lum = &maps.luminance.data;
+        let luminance_mean = mean_unit(lum);
+        let contrast = std_dev_unit(lum);
+        let protected_fraction = fraction_above(&maps.protect.data, 128);
+        let particle_safe_fraction = fraction_above(&maps.particle_safe.data, 140);
+
+        let depth_confidence = LuminanceHeuristic::confidence_for(lum);
+        let confidence = overall_confidence(decoded, depth_confidence, luminance_mean, contrast);
+
+        let result = AnalysisResult {
+            meta: AnalysisMeta {
+                pipeline_version: PIPELINE_VERSION,
+                source: SourceInfo {
+                    sha256: sha256_hex(bytes),
+                    width: decoded.width,
+                    height: decoded.height,
+                    format: decoded.format.clone(),
+                    orientation: decoded.orientation,
+                    byte_len: bytes.len() as u64,
+                },
+                method: match self.depth.source() {
+                    DepthSource::Model => AnalysisMethod::Model,
+                    DepthSource::Heuristic | DepthSource::None => AnalysisMethod::Heuristic,
+                },
+                depth: DepthInfo {
+                    source: self.depth.source(),
+                    model_id: self.depth.model_id().to_owned(),
+                    model_version: self.depth.model_version().to_owned(),
+                    confidence: depth_confidence,
+                },
+                confidence,
+                palette: palette(&small, self.settings.palette_colours),
+                luminance_mean,
+                contrast,
+                protected_fraction,
+                particle_safe_fraction,
+                maps_width: map_width,
+                maps_height: map_height,
+                analysis_micros: 0,
+            },
+            maps,
+        };
+
+        AnalysisResult {
+            meta: AnalysisMeta {
+                analysis_micros: started.elapsed().as_micros() as u64,
+                ..result.meta
+            },
+            ..result
+        }
+    }
+}
+
+/// The cache lookup outcome for one key.
+enum Lookup {
+    Hit(Box<AnalysisResult>),
+    Miss,
+    Invalid,
+}
+
+impl Lookup {
+    fn status(&self) -> CacheStatus {
+        match self {
+            Self::Hit(_) => CacheStatus::Hit,
+            Self::Miss => CacheStatus::Miss,
+            Self::Invalid => CacheStatus::Invalid,
+        }
+    }
+}
+
+/// A render-oriented analysis: the result plus the pixels it was computed from.
+#[derive(Debug)]
+pub struct AnalysisWork {
+    /// Analysis metadata, maps, cache status and key.
+    pub outcome: AnalysisOutcome,
+    /// The decoded image, at full source resolution, for texture upload.
+    pub decoded: DecodedImage,
+}
+
+/// Reads a source file, refusing anything implausibly large and re-checking that
+/// it did not change while being read.
+fn read_source(path: &Path) -> Result<Vec<u8>, AnalysisError> {
+    let metadata = std::fs::metadata(path)
+        .map_err(|err| AnalysisError::ReadFailed(format!("{}: {err}", path.display())))?;
+    if !metadata.is_file() {
+        return Err(AnalysisError::ReadFailed(format!(
+            "{}: not a file",
+            path.display()
+        )));
+    }
+    if metadata.len() == 0 {
+        return Err(AnalysisError::EmptySource);
+    }
+    if metadata.len() > MAX_SOURCE_BYTES {
+        return Err(AnalysisError::ReadFailed(format!(
+            "{}: {} bytes exceeds the {MAX_SOURCE_BYTES} byte source limit",
+            path.display(),
+            metadata.len()
+        )));
+    }
+    let before = (metadata.len(), metadata.modified().ok());
+
+    let bytes = std::fs::read(path)
+        .map_err(|err| AnalysisError::ReadFailed(format!("{}: {err}", path.display())))?;
+
+    let after_metadata = std::fs::metadata(path)
+        .map_err(|err| AnalysisError::ReadFailed(format!("{}: {err}", path.display())))?;
+    let after = (after_metadata.len(), after_metadata.modified().ok());
+    if before != after || bytes.len() as u64 != after.0 {
+        return Err(AnalysisError::SourceChanged);
+    }
+    Ok(bytes)
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    hasher.update(bytes);
+    crate::cache::hex_lower(&hasher.finalize())
+}
+
+fn mean_unit(data: &[u8]) -> f32 {
+    if data.is_empty() {
+        return 0.0;
+    }
+    let sum: u64 = data.iter().map(|&value| u64::from(value)).sum();
+    sum as f32 / data.len() as f32 / 255.0
+}
+
+fn std_dev_unit(data: &[u8]) -> f32 {
+    if data.is_empty() {
+        return 0.0;
+    }
+    let mean = mean_unit(data);
+    let variance = data
+        .iter()
+        .map(|&value| {
+            let difference = f32::from(value) / 255.0 - mean;
+            difference * difference
+        })
+        .sum::<f32>()
+        / data.len() as f32;
+    variance.sqrt()
+}
+
+fn fraction_above(data: &[u8], threshold: u8) -> f32 {
+    if data.is_empty() {
+        return 0.0;
+    }
+    let count = data.iter().filter(|&&value| value > threshold).count();
+    count as f32 / data.len() as f32
+}
+
+/// Overall confidence.
+///
+/// Deliberately conservative: a heuristic depth map can never push this above 65.
+/// A flat or extremely dark image is treated as low confidence so the renderer
+/// chooses stillness.
+fn overall_confidence(
+    decoded: &DecodedImage,
+    depth_confidence: u8,
+    luminance_mean: f32,
+    contrast: f32,
+) -> u8 {
+    let resolution = (decoded.width.min(decoded.height) as f32 / 720.0).clamp(0.0, 1.0);
+    let exposure = if luminance_mean < 0.06 || luminance_mean > 0.97 {
+        0.2
+    } else {
+        1.0
+    };
+    let detail = (contrast / 0.18).clamp(0.0, 1.0);
+    let score = 0.45 * f32::from(depth_confidence) / 45.0 + 0.25 * resolution + 0.30 * detail;
+    let score = score * exposure;
+    (score.clamp(0.0, 1.0) * 65.0).round() as u8
+}
+
+/// Packs a result into the cache container's two blobs.
+fn encode_entry(result: &AnalysisResult) -> Result<CachedEntry, AnalysisError> {
+    let metadata = serde_json::to_vec(&result.meta)
+        .map_err(|err| AnalysisError::CacheUnavailable(err.to_string()))?;
+    let mut payload =
+        Vec::with_capacity(result.meta.maps_width as usize * result.meta.maps_height as usize * 7);
+    for plane in result.maps.planes() {
+        payload.extend_from_slice(&plane.data);
+    }
+    Ok(CachedEntry {
+        pipeline_version: PIPELINE_VERSION,
+        metadata,
+        payload,
+    })
+}
+
+/// Unpacks and validates a cache entry.
+///
+/// Rejects a different pipeline version, malformed JSON, and any plane whose
+/// length disagrees with the declared map size, so a half-understood entry is
+/// never handed to the renderer.
+fn decode_entry(entry: &CachedEntry) -> Result<AnalysisResult, AnalysisError> {
+    if entry.pipeline_version != PIPELINE_VERSION {
+        return Err(AnalysisError::CacheRejected(format!(
+            "pipeline version {} is not {PIPELINE_VERSION}",
+            entry.pipeline_version
+        )));
+    }
+    let meta: AnalysisMeta = serde_json::from_slice(&entry.metadata)
+        .map_err(|err| AnalysisError::CacheRejected(format!("metadata: {err}")))?;
+    if meta.pipeline_version != PIPELINE_VERSION {
+        return Err(AnalysisError::CacheRejected(
+            "metadata pipeline version disagrees with the container".to_owned(),
+        ));
+    }
+    if meta.maps_width == 0 || meta.maps_height == 0 {
+        return Err(AnalysisError::CacheRejected(
+            "metadata declares an empty map".to_owned(),
+        ));
+    }
+
+    let plane_len = meta.maps_width as usize * meta.maps_height as usize;
+    let expected = plane_len
+        .checked_mul(7)
+        .ok_or_else(|| AnalysisError::CacheRejected("plane size overflow".to_owned()))?;
+    if entry.payload.len() != expected {
+        return Err(AnalysisError::CacheRejected(format!(
+            "payload is {} bytes, {expected} expected for {}x{}",
+            entry.payload.len(),
+            meta.maps_width,
+            meta.maps_height
+        )));
+    }
+
+    let mut planes = entry.payload.chunks_exact(plane_len);
+    let mut next = || {
+        planes
+            .next()
+            .map(|data| MapPlane {
+                width: meta.maps_width,
+                height: meta.maps_height,
+                data: data.to_vec(),
+            })
+            .ok_or_else(|| AnalysisError::CacheRejected("missing plane".to_owned()))
+    };
+
+    let maps = VisualMaps {
+        luminance: next()?,
+        edge: next()?,
+        highlight: next()?,
+        saliency: next()?,
+        depth: next()?,
+        particle_safe: next()?,
+        protect: next()?,
+    };
+
+    let result = AnalysisResult { meta, maps };
+    if !result.is_consistent() {
+        return Err(AnalysisError::CacheRejected(
+            "a plane does not match the declared map size".to_owned(),
+        ));
+    }
+    Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use image::{ImageFormat, RgbImage};
+    use std::io::Cursor;
+    use std::path::PathBuf;
+
+    struct TempRoot(PathBuf);
+
+    impl TempRoot {
+        fn new(name: &str) -> Self {
+            let path = std::env::temp_dir().join(format!(
+                "dd-analysis-pipeline-{name}-{}",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_dir_all(&path);
+            std::fs::create_dir_all(&path).expect("temp dir");
+            Self(path)
+        }
+
+        fn pipeline(&self, settings: AnalysisSettings) -> AnalysisPipeline {
+            let cache = AnalysisCache::open(self.0.join("cache"), 32 * 1024 * 1024).expect("cache");
+            AnalysisPipeline::with_cache(cache, settings).expect("pipeline")
+        }
+
+        fn write(&self, name: &str, bytes: &[u8]) -> PathBuf {
+            let path = self.0.join(name);
+            std::fs::write(&path, bytes).expect("write source");
+            path
+        }
+    }
+
+    impl Drop for TempRoot {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn png(width: u32, height: u32) -> Vec<u8> {
+        let mut buffer = RgbImage::new(width, height);
+        for (x, y, pixel) in buffer.enumerate_pixels_mut() {
+            let r = (x * 255 / width.max(1)) as u8;
+            let g = (y * 255 / height.max(1)) as u8;
+            *pixel = image::Rgb([r, g, 96]);
+        }
+        let mut out = Vec::new();
+        image::DynamicImage::ImageRgb8(buffer)
+            .write_to(&mut Cursor::new(&mut out), ImageFormat::Png)
+            .expect("encode");
+        out
+    }
+
+    #[test]
+    fn a_render_analysis_returns_the_pixels_and_still_hits_the_cache() {
+        let root = TempRoot::new("render-work");
+        let pipeline = root.pipeline(AnalysisSettings::default());
+        let path = root.write("a.png", &png(120, 60));
+
+        let first = pipeline
+            .analyze_file_for_render(&path, CacheMode::UseCache)
+            .expect("first");
+        assert_eq!(first.outcome.cache, CacheStatus::Miss);
+        assert_eq!((first.decoded.width, first.decoded.height), (120, 60));
+        assert!(first.decoded.is_consistent());
+        assert_eq!(first.decoded.rgb.len(), 120 * 60 * 3);
+
+        let second = pipeline
+            .analyze_file_for_render(&path, CacheMode::UseCache)
+            .expect("second");
+        assert_eq!(second.outcome.cache, CacheStatus::Hit);
+        assert_eq!(
+            second.outcome.result.meta.source.sha256,
+            first.outcome.result.meta.source.sha256
+        );
+        // The pixels are returned on a hit too: the renderer needs them.
+        assert_eq!(second.decoded.width, 120);
+        assert_eq!(
+            second.outcome.result.maps.depth.data,
+            first.outcome.result.maps.depth.data
+        );
+    }
+    #[test]
+    fn a_first_analysis_is_a_miss_and_the_second_is_a_hit() {
+        let root = TempRoot::new("hit");
+        let pipeline = root.pipeline(AnalysisSettings::default());
+        let path = root.write("a.png", &png(200, 100));
+
+        let first = pipeline.analyze_file(&path).expect("first");
+        assert_eq!(first.cache, CacheStatus::Miss);
+        assert_eq!(first.result.meta.source.width, 200);
+        assert_eq!(first.result.meta.source.height, 100);
+        assert!(first.result.is_consistent());
+
+        let second = pipeline.analyze_file(&path).expect("second");
+        assert_eq!(second.cache, CacheStatus::Hit);
+        assert_eq!(second.cache_key, first.cache_key);
+        assert_eq!(
+            second.result.meta.source.sha256,
+            first.result.meta.source.sha256
+        );
+        // A hit must return exactly the same planes, not a re-derivation.
+        assert_eq!(second.result.maps.depth.data, first.result.maps.depth.data);
+    }
+
+    #[test]
+    fn changing_one_byte_of_the_source_is_a_new_key() {
+        let root = TempRoot::new("changed");
+        let pipeline = root.pipeline(AnalysisSettings::default());
+        let path = root.write("a.png", &png(64, 64));
+        let first = pipeline.analyze_file(&path).expect("first");
+        let mut bytes = std::fs::read(&path).expect("read");
+        let last = bytes.len() - 1;
+        bytes[last] ^= 0x01;
+        std::fs::write(&path, &bytes).expect("write");
+        let second = pipeline.analyze_file(&path).expect("second");
+        assert_eq!(second.cache, CacheStatus::Miss);
+        assert_ne!(second.cache_key, first.cache_key);
+    }
+
+    #[test]
+    fn moving_the_file_still_hits_because_the_key_is_the_content() {
+        let root = TempRoot::new("move");
+        let pipeline = root.pipeline(AnalysisSettings::default());
+        let bytes = png(80, 40);
+        let first_path = root.write("first.png", &bytes);
+        let first = pipeline.analyze_file(&first_path).expect("first");
+        let second_path = root.write("renamed.png", &bytes);
+        let second = pipeline.analyze_file(&second_path).expect("second");
+        assert_eq!(first.cache, CacheStatus::Miss);
+        assert_eq!(second.cache, CacheStatus::Hit);
+    }
+
+    #[test]
+    fn a_recompute_ignores_the_cache_and_replaces_the_entry() {
+        let root = TempRoot::new("recompute");
+        let pipeline = root.pipeline(AnalysisSettings::default());
+        let path = root.write("a.png", &png(48, 48));
+        let first = pipeline.analyze_file(&path).expect("first");
+        assert_eq!(first.cache, CacheStatus::Miss);
+        let forced = pipeline
+            .analyze_file_with(&path, CacheMode::Recompute)
+            .expect("forced");
+        assert_eq!(forced.cache, CacheStatus::Miss);
+        let after = pipeline.analyze_file(&path).expect("after");
+        assert_eq!(after.cache, CacheStatus::Hit);
+    }
+
+    #[test]
+    fn different_settings_produce_a_different_key_and_maps() {
+        let root = TempRoot::new("settings");
+        let bytes = png(160, 90);
+        let small = root
+            .pipeline(AnalysisSettings {
+                map_width: 64,
+                palette_colours: 4,
+            })
+            .analyze_bytes(&bytes)
+            .expect("small");
+        let large = root
+            .pipeline(AnalysisSettings {
+                map_width: 128,
+                palette_colours: 4,
+            })
+            .analyze_bytes(&bytes)
+            .expect("large");
+        assert_ne!(small.cache_key, large.cache_key);
+        assert_eq!(small.result.meta.maps_width, 64);
+        assert_eq!(large.result.meta.maps_width, 128);
+    }
+
+    #[test]
+    fn a_corrupt_cache_entry_is_replaced_rather_than_failing_the_load() {
+        let root = TempRoot::new("corrupt");
+        let pipeline = root.pipeline(AnalysisSettings::default());
+        let bytes = png(64, 64);
+        let first = pipeline.analyze_bytes(&bytes).expect("first");
+        let entry_path = pipeline
+            .cache_root()
+            .join(format!("{}.ddcache", first.cache_key));
+        let mut stored = std::fs::read(&entry_path).expect("read entry");
+        let last = stored.len() - 1;
+        stored[last] ^= 0xFF;
+        std::fs::write(&entry_path, &stored).expect("corrupt");
+
+        let second = pipeline.analyze_bytes(&bytes).expect("second");
+        assert_eq!(second.cache, CacheStatus::Invalid);
+        assert_eq!(
+            second.result.meta.source.sha256,
+            first.result.meta.source.sha256
+        );
+
+        let third = pipeline.analyze_bytes(&bytes).expect("third");
+        assert_eq!(third.cache, CacheStatus::Hit);
+    }
+
+    #[test]
+    fn a_result_from_another_pipeline_version_is_rejected() {
+        let result = AnalysisResult {
+            meta: AnalysisMeta {
+                pipeline_version: PIPELINE_VERSION,
+                source: SourceInfo {
+                    sha256: "0".repeat(64),
+                    width: 4,
+                    height: 4,
+                    format: "png".to_owned(),
+                    orientation: 1,
+                    byte_len: 1,
+                },
+                method: AnalysisMethod::Heuristic,
+                depth: DepthInfo::heuristic(10),
+                confidence: 10,
+                palette: vec![[1, 2, 3]],
+                luminance_mean: 0.5,
+                contrast: 0.1,
+                protected_fraction: 0.1,
+                particle_safe_fraction: 0.2,
+                maps_width: 4,
+                maps_height: 4,
+                analysis_micros: 0,
+            },
+            maps: build_maps(&[9_u8; 4 * 4 * 3], 4, 4),
+        };
+        let mut entry = encode_entry(&result).expect("encode");
+        entry.pipeline_version = PIPELINE_VERSION + 1;
+        assert!(decode_entry(&entry).is_err());
+    }
+
+    #[test]
+    fn a_payload_with_the_wrong_plane_size_is_rejected() {
+        let mut result = AnalysisResult {
+            meta: AnalysisMeta {
+                pipeline_version: PIPELINE_VERSION,
+                source: SourceInfo {
+                    sha256: "0".repeat(64),
+                    width: 8,
+                    height: 8,
+                    format: "png".to_owned(),
+                    orientation: 1,
+                    byte_len: 1,
+                },
+                method: AnalysisMethod::Heuristic,
+                depth: DepthInfo::heuristic(10),
+                confidence: 10,
+                palette: vec![],
+                luminance_mean: 0.5,
+                contrast: 0.1,
+                protected_fraction: 0.0,
+                particle_safe_fraction: 0.0,
+                maps_width: 8,
+                maps_height: 8,
+                analysis_micros: 0,
+            },
+            maps: build_maps(&[9_u8; 8 * 8 * 3], 8, 8),
+        };
+        let mut entry = encode_entry(&result).expect("encode");
+        entry.payload.truncate(64);
+        assert!(matches!(
+            decode_entry(&entry),
+            Err(AnalysisError::CacheRejected(_))
+        ));
+        // And the untouched entry round-trips.
+        result.meta.palette = vec![[1, 2, 3]];
+        let entry = encode_entry(&result).expect("encode");
+        let decoded = decode_entry(&entry).expect("decode");
+        assert_eq!(decoded.meta.palette, vec![[1, 2, 3]]);
+    }
+
+    #[test]
+    fn an_unreadable_path_is_a_read_failure_with_the_path_named() {
+        let root = TempRoot::new("missing");
+        let pipeline = root.pipeline(AnalysisSettings::default());
+        let error = pipeline
+            .analyze_file(&root.0.join("nope.jpg"))
+            .expect_err("missing");
+        assert!(matches!(error, AnalysisError::ReadFailed(_)), "{error:?}");
+    }
+
+    #[test]
+    fn a_directory_is_refused() {
+        let root = TempRoot::new("dir");
+        let pipeline = root.pipeline(AnalysisSettings::default());
+        let error = pipeline.analyze_file(&root.0).expect_err("directory");
+        assert!(matches!(error, AnalysisError::ReadFailed(_)));
+    }
+
+    #[test]
+    fn an_empty_file_is_refused_before_decoding() {
+        let root = TempRoot::new("empty");
+        let pipeline = root.pipeline(AnalysisSettings::default());
+        let path = root.write("empty.png", b"");
+        assert_eq!(
+            pipeline.analyze_file(&path).expect_err("empty"),
+            AnalysisError::EmptySource
+        );
+    }
+
+    #[test]
+    fn a_garbage_file_is_an_unsupported_format_not_a_crash() {
+        let root = TempRoot::new("garbage");
+        let pipeline = root.pipeline(AnalysisSettings::default());
+        let path = root.write("x.png", b"not an image, just text");
+        assert!(matches!(
+            pipeline.analyze_file(&path).expect_err("garbage"),
+            AnalysisError::UnsupportedFormat(_) | AnalysisError::DecodeFailed(_)
+        ));
+    }
+
+    #[test]
+    fn invalid_settings_are_rejected_at_construction() {
+        let cache = AnalysisCache::open(
+            std::env::temp_dir().join(format!("dd-analysis-bad-settings-{}", std::process::id())),
+            1024,
+        )
+        .expect("cache");
+        assert!(
+            AnalysisPipeline::with_cache(
+                cache,
+                AnalysisSettings {
+                    map_width: 4,
+                    palette_colours: 8
+                }
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn the_heuristic_is_labelled_and_never_claims_a_model() {
+        let root = TempRoot::new("method");
+        let pipeline = root.pipeline(AnalysisSettings::default());
+        let outcome = pipeline.analyze_bytes(&png(32, 32)).expect("analysis");
+        assert_eq!(outcome.result.meta.method, AnalysisMethod::Heuristic);
+        assert_eq!(outcome.result.meta.depth.source, DepthSource::Heuristic);
+        assert!(outcome.result.meta.depth.model_version.is_empty());
+        assert!(outcome.result.meta.confidence <= 65);
+    }
+
+    #[test]
+    fn the_palette_is_bounded_by_the_setting() {
+        let root = TempRoot::new("palette");
+        let pipeline = root.pipeline(AnalysisSettings {
+            map_width: 64,
+            palette_colours: 3,
+        });
+        let outcome = pipeline.analyze_bytes(&png(64, 64)).expect("analysis");
+        assert!(outcome.result.meta.palette.len() <= 3);
+    }
+
+    #[test]
+    fn protected_and_particle_fractions_are_fractions() {
+        let root = TempRoot::new("fractions");
+        let pipeline = root.pipeline(AnalysisSettings::default());
+        let meta = pipeline
+            .analyze_bytes(&png(96, 54))
+            .expect("analysis")
+            .result
+            .meta;
+        assert!((0.0..=1.0).contains(&meta.protected_fraction));
+        assert!((0.0..=1.0).contains(&meta.particle_safe_fraction));
+        assert!((0.0..=1.0).contains(&meta.luminance_mean));
+        assert!((0.0..=1.0).contains(&meta.contrast));
+    }
+}

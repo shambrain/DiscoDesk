@@ -5,6 +5,7 @@
  * without a Tauri runtime.
  */
 import { invoke } from '@tauri-apps/api/core';
+import type { RenderSettings } from './wallpaper';
 
 /** Asks the Rust side for the current engine view. */
 export async function fetchEngineStatus(): Promise<unknown> {
@@ -14,6 +15,44 @@ export async function fetchEngineStatus(): Promise<unknown> {
 /** Asks the Rust side for live audio telemetry. */
 export async function fetchAudioTelemetry(): Promise<unknown> {
   return invoke<unknown>('audio_telemetry');
+}
+
+/** Asks the Rust side for the desktop wallpaper Windows is showing. */
+export async function fetchWallpapers(): Promise<unknown> {
+  return invoke<unknown>('wallpapers');
+}
+
+/** Asks the Rust side for the current wallpaper analysis and cache status. */
+export async function fetchWallpaperAnalysis(): Promise<unknown> {
+  return invoke<unknown>('wallpaper_analysis');
+}
+
+/** Asks the engine to load and analyse a discovered wallpaper. */
+export async function selectWallpaper(
+  source: string,
+  monitorId: string | null,
+): Promise<unknown> {
+  return invoke<unknown>('select_wallpaper', { source, monitorId });
+}
+
+/** Asks the engine to re-analyse the loaded wallpaper, ignoring the cache. */
+export async function analyzeWallpaper(): Promise<unknown> {
+  return invoke<unknown>('analyze_wallpaper');
+}
+
+/** Asks the Rust side for renderer state, adapter, and frame timings. */
+export async function fetchRenderTelemetry(): Promise<unknown> {
+  return invoke<unknown>('render_telemetry');
+}
+
+/** Sends render settings to the engine. */
+export async function saveRenderSettings(settings: RenderSettings): Promise<unknown> {
+  return invoke<unknown>('set_render_settings', { settings });
+}
+
+/** Asks the engine for one preview frame rendered by its GPU renderer. */
+export async function fetchPreviewFrame(quality?: number): Promise<unknown> {
+  return invoke<unknown>('preview_frame', { quality });
 }
 
 /** Asks the Rust side for the endpoint it is using (diagnostics only). */

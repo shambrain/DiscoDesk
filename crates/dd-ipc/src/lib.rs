@@ -30,6 +30,7 @@
 // its pointer, lifetime, ownership and thread invariants.
 #![warn(missing_docs)]
 
+pub mod base64;
 pub mod endpoint;
 pub mod error;
 pub mod frame;
@@ -40,7 +41,8 @@ pub use endpoint::{ENDPOINT_STEM, default_endpoint_path};
 pub use error::{ErrorCode, IpcError, IpcResult};
 pub use frame::{Frame, MAX_FRAME_BYTES};
 pub use protocol::{
-    AudioSourceMode, Command, ErrorPayload, FrameRateCap, PROTOCOL_VERSION, RequestEnvelope,
-    ResponseEnvelope,
+    AudioSourceMode, Command, ErrorPayload, FrameRateCap, GetPreviewFramePayload, PROTOCOL_VERSION,
+    RenderQuality, RequestEnvelope, ResponseEnvelope, SelectWallpaperPayload,
+    SetRenderSettingsPayload,
 };
 pub use transport::{Listener, Transport, connect, listener};

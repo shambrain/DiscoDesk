@@ -219,8 +219,12 @@ try {
     Write-Frame -Stream $pipe -Version $protocolVersion `
         -Json '{"version":1,"request_id":2,"command":"GetPlatformCapabilities"}'
     $caps = Read-Frame -Stream $pipe
-    Assert-Equal -Actual $caps.Json.result.probed -Expected $false -What 'capabilities are marked not probed'
-    Assert-Equal -Actual $caps.Json.result.wallpaperHosting -Expected 'unknown' -What 'wallpaper hosting is unknown, not supported'
+    Assert-Equal -Actual $caps.Json.result.probed -Expected $true -What 'capabilities are probed'
+    # Gate 2 renders previews but does not host the desktop: that is Gate 3 and must
+    # not be claimed as supported.
+    Assert-Equal -Actual $caps.Json.result.wallpaperHosting -Expected $false -What 'wallpaper hosting is false until Gate 3'
+    Assert-Equal -Actual $caps.Json.result.systemAudioCapture -Expected $true -What 'system audio capture is supported'
+    Assert-Equal -Actual $caps.Json.result.perAppAudioCapture -Expected 'unknown' -What 'per-app capture stays unknown, not unsupported'
 
     # 8. A deferred command must refuse with NotImplemented (1015) and keep the
     #    connection open, so the next request still works.

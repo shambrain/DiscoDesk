@@ -1,15 +1,17 @@
 //! The DiscoDesk background engine.
 //!
-//! # What this process does at Gate 0
+//! # What this process does
 //!
 //! 1. Initialises diagnostics (console only unless file logging is requested).
 //! 2. Creates a current-user-only local IPC endpoint and announces it.
-//! 3. Serves the versioned command protocol until `ShutdownEngine` arrives.
+//! 3. Owns WASAPI system loopback capture and the deterministic DSP (Gate 1).
+//! 4. Owns wallpaper discovery, local analysis, the analysis cache and the wgpu
+//!    renderer (Gate 2), and serves preview frames as encoded images.
+//! 5. Serves the versioned command protocol until `ShutdownEngine` arrives.
 //!
-//! It owns **no wallpaper surface, no audio capture, no renderer and no image
-//! analysis**. Commands that depend on those subsystems answer with a
-//! structured "not implemented" error naming the gate that will implement
-//! them. Nothing here pretends to react to music.
+//! It owns **no desktop wallpaper surface**. Placing rendered frames behind the
+//! desktop icons is Gate 3, and `GetPlatformCapabilities` keeps reporting
+//! `wallpaperHosting: false` until that exists.
 //!
 //! # Shutdown
 //!
@@ -31,20 +33,26 @@
 
 #![forbid(unsafe_code)]
 
+mod render;
+
 use std::process::ExitCode;
 
 use std::sync::Mutex;
 
 use clap::Parser;
+use dd_analysis::CacheMode;
 use dd_audio::{AudioRuntime, AudioRuntimeConfig, CaptureState};
 use dd_core::{Engine, EngineState};
 use dd_diagnostics::LogOptions;
 use dd_ipc::IpcError;
 use dd_ipc::frame::Frame;
 use dd_ipc::protocol::{
-    Command, ErrorPayload, PROTOCOL_VERSION, RequestEnvelope, ResponseEnvelope,
+    Command, ErrorPayload, GetPreviewFramePayload, PROTOCOL_VERSION, RequestEnvelope,
+    ResponseEnvelope, SelectWallpaperPayload, SetRenderSettingsPayload,
 };
 use dd_ipc::transport::{Listener, Transport};
+use dd_renderer::{AudioInput, RenderSettings};
+use render::RenderService;
 use serde_json::json;
 
 #[derive(Debug, Parser)]
@@ -158,6 +166,39 @@ impl AudioService {
             "audio": audio,
         })
     }
+
+    /// The latest audio snapshot in the renderer's units.
+    ///
+    /// Frames younger than the staleness window are used as they are; a stopped
+    /// capture or a removed device yields a silent snapshot with an age that the
+    /// response treats as stale, so the image decays instead of freezing.
+    fn audio_input(&self) -> AudioInput {
+        let Ok(guard) = self.runtime.lock() else {
+            return AudioInput::silent();
+        };
+        let Some(runtime) = guard.as_ref() else {
+            return AudioInput::silent();
+        };
+        let telemetry = runtime.telemetry();
+        let Some(frame) = telemetry.frame else {
+            return AudioInput {
+                age_ms: u32::MAX,
+                ..AudioInput::silent()
+            };
+        };
+        AudioInput {
+            bands: frame.bands,
+            band_envelopes: frame.band_envelopes,
+            level_rms: frame.level_rms,
+            level_peak: frame.level_peak,
+            smoothed_level: frame.smoothed_level,
+            spectral_flux: frame.spectral_flux,
+            onset: frame.onset,
+            onset_strength: frame.onset_strength,
+            is_silent: frame.is_silent,
+            age_ms: telemetry.frame_age_ms.unwrap_or(0).min(u64::from(u32::MAX)) as u32,
+        }
+    }
 }
 
 fn main() -> ExitCode {
@@ -193,6 +234,17 @@ fn run(cli: &Cli) -> Result<ExitCode, String> {
     let audio = AudioService::new();
     engine.start().map_err(|err| err.to_string())?;
 
+    // Gate 2: the engine owns the wallpaper pipeline. A failure here must not stop
+    // audio capture, so the engine keeps serving and every render command reports
+    // the reason.
+    let render = match RenderService::new(RenderSettings::default()) {
+        Ok(service) => Some(service),
+        Err(err) => {
+            eprintln!("wallpaper pipeline unavailable: {err}");
+            None
+        }
+    };
+
     let mut listener = dd_ipc::listener(&endpoint).map_err(|err| match err {
         IpcError::EndpointUnavailable(detail) => {
             format!("could not create the IPC endpoint at {endpoint}: {detail}")
@@ -222,10 +274,45 @@ fn run(cli: &Cli) -> Result<ExitCode, String> {
         eprintln!("audio capture unavailable: {err}");
     }
 
-    let outcome = serve(&engine, &audio, listener.as_mut());
+    // Gate 2: load whatever Windows is actually showing, so the first preview is
+    // already correct without the user choosing anything. Discovery is read-only
+    // and never changes the desktop.
+    if let Some(render) = render.as_ref() {
+        match render.refresh_wallpapers() {
+            Ok(snapshot) => {
+                let sources = snapshot.distinct_sources();
+                if let Some((path, monitors)) = sources.first() {
+                    match render.start_analysis(
+                        std::path::PathBuf::from(path),
+                        monitors.first().cloned(),
+                        CacheMode::UseCache,
+                    ) {
+                        Ok(()) => {
+                            tracing::info!(
+                                target: "discodesk_engine",
+                                sources = sources.len(),
+                                monitors = monitors.len(),
+                                "wallpaper analysis started"
+                            );
+                            println!("wallpaper: analysing the current desktop wallpaper");
+                        }
+                        Err(err) => eprintln!("wallpaper analysis did not start: {err}"),
+                    }
+                } else {
+                    println!("wallpaper: the desktop is not showing an image");
+                }
+            }
+            Err(err) => eprintln!("wallpaper discovery unavailable: {err}"),
+        }
+    }
+
+    let outcome = serve(&engine, &audio, render.as_ref(), listener.as_mut());
 
     // Always attempt a clean stop, even if serving failed.
     audio.stop(&engine);
+    if let Some(render) = render.as_ref() {
+        render.shutdown();
+    }
     if let Err(err) = engine.stop() {
         tracing::warn!(target: "discodesk_engine", error = %err, "engine stop failed");
     }
@@ -254,6 +341,7 @@ fn default_endpoint() -> String {
 fn serve(
     engine: &Engine,
     audio: &AudioService,
+    render: Option<&RenderService>,
     listener: &mut dyn Listener,
 ) -> Result<(), IpcError> {
     loop {
@@ -267,7 +355,7 @@ fn serve(
             }
         };
 
-        match serve_connection(engine, audio, transport.as_mut()) {
+        match serve_connection(engine, audio, render, transport.as_mut()) {
             Ok(ConnectionOutcome::Shutdown) => return Ok(()),
             Ok(ConnectionOutcome::Closed) => {}
             Err(err) => {
@@ -292,6 +380,7 @@ enum ConnectionOutcome {
 fn serve_connection(
     engine: &Engine,
     audio: &AudioService,
+    render: Option<&RenderService>,
     transport: &mut dyn Transport,
 ) -> Result<ConnectionOutcome, IpcError> {
     loop {
@@ -354,7 +443,14 @@ fn serve_connection(
             "handling command"
         );
 
-        let (response, shutdown) = handle(engine, audio, command, request_id);
+        let (response, shutdown) = handle(
+            engine,
+            audio,
+            render,
+            command,
+            request.payload.as_ref(),
+            request_id,
+        );
         send_response(transport, &response)?;
 
         if shutdown {
@@ -383,7 +479,9 @@ fn send_response(
 fn handle(
     engine: &Engine,
     audio: &AudioService,
+    render: Option<&RenderService>,
     command: Command,
+    payload: Option<&serde_json::Value>,
     request_id: u64,
 ) -> (ResponseEnvelope, bool) {
     match command {
@@ -402,28 +500,30 @@ fn handle(
         }
 
         Command::GetPlatformCapabilities => {
-            // Gate 0 has not probed any capability. Reporting "unknown" is the
-            // honest answer: it is not the same claim as "unsupported", and
-            // `docs/ADR/0003` requires the two to stay distinguishable.
+            // Capabilities are reported from real interfaces, not guesses. Audio
+            // capture works, so it is supported; per-application capture needs
+            // Windows build 20348+ and is probed in Gate 6; wallpaper *hosting* is
+            // Gate 3 and is therefore unsupported, not "unknown".
+            let hosting = dd_platform::host::capabilities();
             let body = json!({
-                "probed": false,
+                "probed": true,
                 "os": std::env::consts::OS,
-                "note": "capability probing is not implemented at Gate 0",
-                "wallpaperHosting": "unknown",
-                "systemAudioCapture": "unknown",
+                "note": "wallpaper hosting is implemented at Gate 3 (desktop host)",
+                "wallpaperHosting": false,
+                "systemAudioCapture": cfg!(windows),
                 "perAppAudioCapture": "unknown",
-                "wallpaperChangeDetection": "unknown",
+                "wallpaperChangeDetection": false,
+                "hosting": hosting,
             });
             (ResponseEnvelope::ok(request_id, Some(body)), false)
         }
 
         Command::GetDiagnosticsSnapshot => {
-            // No event ring buffer is wired at Gate 0. Returning an empty list
-            // plus an explicit explanation is honest; inventing events would
-            // not be.
+            // No event ring buffer is wired yet. Returning an empty list plus an
+            // explicit explanation is honest; inventing events would not be.
             let body = json!({
                 "events": [],
-                "note": "diagnostic event buffering is not wired at Gate 0; \
+                "note": "diagnostic event buffering is not wired; \
                          use --log-dir to opt into a rotating file log",
             });
             (ResponseEnvelope::ok(request_id, Some(body)), false)
@@ -454,6 +554,112 @@ fn handle(
             (ResponseEnvelope::ok(request_id, Some(body)), false)
         }
 
+        Command::GetWallpapers => with_render(render, request_id, |service| {
+            let snapshot = service.refresh_wallpapers()?;
+            let selected = service.selected()?;
+            let monitors: Vec<serde_json::Value> = snapshot
+                .monitors
+                .iter()
+                .map(|monitor| {
+                    serde_json::json!({
+                        "monitorId": monitor.monitor_id,
+                        "width": monitor.bounds.width(),
+                        "height": monitor.bounds.height(),
+                        "left": monitor.bounds.left,
+                        "top": monitor.bounds.top,
+                        "attached": monitor.bounds.is_attached(),
+                        "kind": monitor.kind,
+                        "path": monitor.wallpaper_path,
+                    })
+                })
+                .collect();
+            let sources: Vec<serde_json::Value> = snapshot
+                .distinct_sources()
+                .into_iter()
+                .map(|(path, monitors)| serde_json::json!({ "path": path, "monitors": monitors }))
+                .collect();
+            Ok(serde_json::json!({
+                "backend": "windows-idesktopwallpaper",
+                "slideshow": snapshot.slideshow,
+                "digest": snapshot.digest,
+                "monitors": monitors,
+                "sources": sources,
+                "imageLess": snapshot.is_image_less(),
+                "selected": selected.map(|(path, monitor)| {
+                    serde_json::json!({ "path": path, "monitorId": monitor })
+                }),
+                "hosting": dd_platform::host::capabilities(),
+            }))
+        }),
+
+        Command::SelectWallpaper => {
+            let parsed = payload
+                .cloned()
+                .and_then(|value| serde_json::from_value::<SelectWallpaperPayload>(value).ok());
+            match parsed {
+                Some(selection) => with_render(render, request_id, |service| {
+                    service.start_analysis(
+                        std::path::PathBuf::from(&selection.source),
+                        selection.monitor_id,
+                        CacheMode::UseCache,
+                    )?;
+                    service.analysis_json()
+                }),
+                None => {
+                    invalid_argument(request_id, "SelectWallpaper requires a validated payload")
+                }
+            }
+        }
+
+        Command::AnalyzeWallpaper => with_render(render, request_id, |service| {
+            service.recompute_current()?;
+            service.analysis_json()
+        }),
+
+        Command::GetAnalysis => with_render(render, request_id, |service| service.analysis_json()),
+
+        Command::SetRenderSettings => {
+            let parsed = payload
+                .cloned()
+                .and_then(|value| serde_json::from_value::<SetRenderSettingsPayload>(value).ok());
+            match parsed {
+                Some(settings) => with_render(render, request_id, |service| {
+                    service.apply_settings(&settings)?;
+                    service.telemetry_json()
+                }),
+                None => {
+                    invalid_argument(request_id, "SetRenderSettings requires a validated payload")
+                }
+            }
+        }
+
+        Command::GetRenderTelemetry => {
+            with_render(render, request_id, |service| service.telemetry_json())
+        }
+
+        Command::GetPreviewFrame => {
+            let quality = payload
+                .cloned()
+                .and_then(|value| serde_json::from_value::<GetPreviewFramePayload>(value).ok())
+                .and_then(|request| request.quality);
+            with_render(render, request_id, |service| {
+                let frame = service.preview(quality, audio.audio_input())?;
+                Ok(serde_json::json!({
+                    "image": format!(
+                        "data:image/jpeg;base64,{}",
+                        dd_ipc::base64::encode(&frame.jpeg)
+                    ),
+                    "width": frame.width,
+                    "height": frame.height,
+                    "jpegBytes": frame.jpeg.len(),
+                    "jpegQuality": frame.jpeg_quality,
+                    "frameIndex": frame.frame_index,
+                    "reused": frame.reused,
+                    "ageMs": frame.age_ms,
+                }))
+            })
+        }
+
         Command::ShutdownEngine => {
             let body = json!({
                 "state": EngineState::Stopped.name(),
@@ -468,16 +674,42 @@ fn handle(
             let gate = gate_for(other);
             let payload = ErrorPayload::new(
                 dd_ipc::ErrorCode::NotImplemented,
-                format!(
-                    "{} is not implemented at Gate 0; it belongs to {gate}",
-                    other.name()
-                ),
+                format!("{} is not implemented; it belongs to {gate}", other.name()),
             );
             (ResponseEnvelope::err(request_id, &payload), false)
         }
     }
 }
 
+/// Runs a render command, mapping the service's absence and its errors to
+/// structured protocol errors rather than a panic or an empty success.
+fn with_render(
+    render: Option<&RenderService>,
+    request_id: u64,
+    action: impl FnOnce(&RenderService) -> Result<serde_json::Value, String>,
+) -> (ResponseEnvelope, bool) {
+    let Some(service) = render else {
+        let payload = ErrorPayload::new(
+            dd_ipc::ErrorCode::Internal,
+            "the wallpaper pipeline is unavailable in this engine process",
+        );
+        return (ResponseEnvelope::err(request_id, &payload), false);
+    };
+    match action(service) {
+        Ok(body) => (ResponseEnvelope::ok(request_id, Some(body)), false),
+        Err(message) => {
+            // A renderer that is still analysing, has no adapter, or hit a device
+            // error is a recoverable condition, not a protocol violation.
+            let payload = ErrorPayload::new(dd_ipc::ErrorCode::Internal, message);
+            (ResponseEnvelope::err(request_id, &payload), false)
+        }
+    }
+}
+
+fn invalid_argument(request_id: u64, message: &str) -> (ResponseEnvelope, bool) {
+    let payload = ErrorPayload::new(dd_ipc::ErrorCode::InvalidArgument, message);
+    (ResponseEnvelope::err(request_id, &payload), false)
+}
 /// The gate that will implement a command.
 #[must_use]
 const fn gate_for(command: Command) -> &'static str {
@@ -508,7 +740,7 @@ mod tests {
         for command in Command::all() {
             let engine = Engine::new();
             engine.start().expect("engine should start");
-            let (response, shutdown) = handle(&engine, &audio, *command, 7);
+            let (response, shutdown) = handle(&engine, &audio, None, *command, None, 7);
             assert_eq!(response.request_id, 7);
             assert_eq!(response.version, PROTOCOL_VERSION);
             match command {
@@ -529,7 +761,14 @@ mod tests {
     fn status_reports_idle_ready() {
         let engine = Engine::new();
         engine.start().expect("start");
-        let (response, _) = handle(&engine, &AudioService::new(), Command::GetEngineStatus, 1);
+        let (response, _) = handle(
+            &engine,
+            &AudioService::new(),
+            None,
+            Command::GetEngineStatus,
+            None,
+            1,
+        );
         let body = response.result.expect("status body");
         assert_eq!(body["state"], json!("IdleReady"));
         assert_eq!(body["isRunning"], json!(true));
@@ -538,25 +777,38 @@ mod tests {
     }
 
     #[test]
-    fn capabilities_are_reported_as_unknown_not_supported() {
+    fn capabilities_report_what_exists_and_what_does_not() {
         let engine = Engine::new();
         let (response, _) = handle(
             &engine,
             &AudioService::new(),
+            None,
             Command::GetPlatformCapabilities,
+            None,
             2,
         );
         let body = response.result.expect("capability body");
-        assert_eq!(body["probed"], json!(false));
-        assert_eq!(body["wallpaperHosting"], json!("unknown"));
-        assert_eq!(body["systemAudioCapture"], json!("unknown"));
+        assert_eq!(body["probed"], json!(true));
+        // Gate 2 implements the renderer and preview, not the desktop host.
+        assert_eq!(body["wallpaperHosting"], json!(false));
+        assert_eq!(body["hosting"]["wallpaperHosting"], json!(false));
+        assert_eq!(body["systemAudioCapture"], json!(cfg!(windows)));
+        // Per-application capture is not probed yet, and "unknown" is not
+        // "unsupported".
         assert_eq!(body["perAppAudioCapture"], json!("unknown"));
     }
 
     #[test]
     fn deferred_commands_name_their_gate() {
         let engine = Engine::new();
-        let (response, _) = handle(&engine, &AudioService::new(), Command::GetAudioSources, 3);
+        let (response, _) = handle(
+            &engine,
+            &AudioService::new(),
+            None,
+            Command::GetAudioSources,
+            None,
+            3,
+        );
         let error = response.error.expect("deferred command must be refused");
         assert_eq!(error.error_code(), Some(dd_ipc::ErrorCode::NotImplemented));
         assert!(

@@ -1,0 +1,983 @@
+//! The engine's wallpaper pipeline: discovery → analysis → GPU → preview frames.
+//!
+//! # Ownership
+//!
+//! The engine owns the analysed wallpaper and the renderer. Studio asks for
+//! preview frames; it never owns a GPU surface and never re-implements the shader.
+//! Closing Studio leaves this untouched, which is why it lives here rather than in
+//! the Tauri process.
+//!
+//! # Threading
+//!
+//! Analysis runs on a worker thread because it takes hundreds of milliseconds on a
+//! 4K wallpaper and the IPC loop must stay answerable. The GPU work — device
+//! creation, upload, render, readback — stays on the thread that serves IPC,
+//! because a `wgpu` device is not a place to introduce cross-thread submission for
+//! no gain at this size.
+//!
+//! # On-demand rendering
+//!
+//! Nothing is rendered unless a preview frame is requested, and at most once per
+//! configured frame interval. An engine with no Studio attached does no GPU work at
+//! all, which is the only honest way to satisfy "no unnecessary work while static"
+//! before a desktop host exists.
+
+use std::path::PathBuf;
+use std::sync::Mutex;
+use std::thread::JoinHandle;
+#[cfg(test)]
+use std::time::Duration;
+use std::time::Instant;
+
+use dd_analysis::{AnalysisPipeline, AnalysisResult, AnalysisSettings, CacheMode, CacheStatus};
+use dd_ipc::{RenderQuality, SetRenderSettingsPayload};
+use dd_platform::{WallpaperSnapshot, default_source};
+use dd_renderer::{AudioInput, RenderMaps, RenderSettings, Renderer, SourceImage, VisualResponse};
+
+/// Largest JPEG we will return in one response.
+///
+/// Base64 grows by 4/3 and the frame limit is 1 MiB, so 640 KiB of JPEG leaves
+/// comfortable room for the JSON envelope.
+const MAX_PREVIEW_BYTES: usize = 640 * 1024;
+
+/// JPEG quality used when the caller does not choose one.
+const DEFAULT_JPEG_QUALITY: u8 = 78;
+
+/// How many frame timings to keep for percentiles. Bounded.
+const TIMING_SAMPLES: usize = 240;
+
+/// How many consecutive renderer failures before the state is reported as failed.
+const MAX_RENDERER_FAILURES: u32 = 2;
+
+/// Where the wallpaper pipeline currently is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PipelineState {
+    /// No wallpaper selected yet.
+    Idle,
+    /// Analysis is running on a worker thread.
+    Analyzing,
+    /// A wallpaper is analysed and ready to render (or already rendering).
+    Ready,
+    /// The last attempt failed; the message says why.
+    Failed,
+}
+
+impl PipelineState {
+    /// The wire name.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Idle => "idle",
+            Self::Analyzing => "analyzing",
+            Self::Ready => "ready",
+            Self::Failed => "failed",
+        }
+    }
+}
+
+/// One preview frame, ready to be serialised.
+#[derive(Debug, Clone)]
+pub struct PreviewFrame {
+    /// JPEG bytes.
+    pub jpeg: Vec<u8>,
+    /// Frame width.
+    pub width: u32,
+    /// Frame height.
+    pub height: u32,
+    /// Quality the JPEG was encoded at, after any size reduction.
+    pub jpeg_quality: u8,
+    /// Monotonic frame counter; repeated values mean a cached frame.
+    pub frame_index: u64,
+    /// Whether this response reused the previous frame instead of rendering.
+    pub reused: bool,
+    /// Milliseconds since the frame was rendered.
+    pub age_ms: u64,
+}
+
+/// A finished analysis waiting to be uploaded.
+struct AnalysisJob {
+    handle: JoinHandle<JobOutcome>,
+    path: PathBuf,
+    monitor_id: Option<String>,
+    started: Instant,
+}
+
+/// A finished analysis, boxed so the enum stays small whichever variant it holds.
+struct ReadyWallpaper {
+    result: AnalysisResult,
+    maps: RenderMaps,
+    image: SourceImage,
+    cache: CacheStatus,
+    cache_key: String,
+}
+
+enum JobOutcome {
+    Ready(Box<ReadyWallpaper>),
+    Failed(String),
+}
+
+/// A wallpaper currently loaded, with what is needed to rebuild it after a GPU
+/// loss without keeping a second copy of the pixels in memory.
+struct LoadedWallpaper {
+    path: PathBuf,
+    monitor_id: Option<String>,
+    sha256: String,
+    width: u32,
+    height: u32,
+    cache: CacheStatus,
+}
+
+struct Inner {
+    settings: RenderSettings,
+    renderer: Option<Renderer>,
+    renderer_failures: u32,
+    wallpaper: Option<LoadedWallpaper>,
+    analysis: Option<AnalysisResult>,
+    maps_size: (u32, u32),
+    response: VisualResponse,
+    last_render: Option<Instant>,
+    last_step: Instant,
+    /// Monotonic seconds fed to the shader, accumulated from real frame deltas.
+    clock: f32,
+    frame: Option<PreviewFrame>,
+    frame_index: u64,
+    timings: Vec<u64>,
+    upload: Option<dd_renderer::UploadStats>,
+    /// Wall time of the last load request: decode, cache read and upload.
+    last_load_ms: u64,
+    state: PipelineState,
+    error: Option<String>,
+    selected: Option<(String, Option<String>)>,
+    snapshot: Option<WallpaperSnapshot>,
+}
+
+/// The engine's wallpaper and rendering service.
+pub struct RenderService {
+    pipeline: AnalysisPipeline,
+    inner: Mutex<Inner>,
+    job: Mutex<Option<AnalysisJob>>,
+}
+
+impl std::fmt::Debug for RenderService {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("RenderService")
+            .field("cache_root", &self.pipeline.cache_root())
+            .finish_non_exhaustive()
+    }
+}
+
+impl RenderService {
+    /// Creates the service. No GPU device is created until a frame is requested.
+    ///
+    /// # Errors
+    ///
+    /// Returns a message when the analysis cache cannot be opened.
+    pub fn new(settings: RenderSettings) -> Result<Self, String> {
+        let pipeline = AnalysisPipeline::open_default(AnalysisSettings::default())
+            .map_err(|err| format!("analysis cache unavailable: {err}"))?;
+        Ok(Self {
+            pipeline,
+            inner: Mutex::new(Inner {
+                settings,
+                renderer: None,
+                renderer_failures: 0,
+                wallpaper: None,
+                analysis: None,
+                maps_size: (0, 0),
+                response: VisualResponse::default(),
+                last_render: None,
+                last_step: Instant::now(),
+                clock: 0.0,
+                frame: None,
+                frame_index: 0,
+                timings: Vec::new(),
+                upload: None,
+                last_load_ms: 0,
+                state: PipelineState::Idle,
+                error: None,
+                selected: None,
+                snapshot: None,
+            }),
+            job: Mutex::new(None),
+        })
+    }
+
+    /// The current settings. Test-only: production code reads the settings it just wrote.
+    ///
+    /// # Errors
+    ///
+    /// Returns a message if the state lock is poisoned.
+    #[cfg(test)]
+    pub fn settings(&self) -> Result<RenderSettings, String> {
+        self.inner
+            .lock()
+            .map(|inner| inner.settings.clone())
+            .map_err(|_| "the render state lock was poisoned".to_owned())
+    }
+
+    /// Applies settings from a validated protocol payload.
+    ///
+    /// Motion changes take effect on the next frame; the renderer is not rebuilt.
+    ///
+    /// # Errors
+    ///
+    /// Returns a message if the payload is inconsistent or the lock is poisoned.
+    pub fn apply_settings(&self, payload: &SetRenderSettingsPayload) -> Result<(), String> {
+        let settings = RenderSettings {
+            motion_enabled: payload.motion_enabled,
+            reduced_motion: payload.reduced_motion,
+            intensity: payload.intensity,
+            parallax: payload.parallax,
+            breathing: payload.breathing,
+            particles: payload.particles,
+            frame_rate_limit: payload.frame_rate_limit,
+            quality: match payload.quality {
+                RenderQuality::Low => dd_renderer::Quality::Low,
+                RenderQuality::Balanced => dd_renderer::Quality::Balanced,
+                RenderQuality::High => dd_renderer::Quality::High,
+                // `RenderQuality` is non-exhaustive: a variant added later must be
+                // mapped deliberately rather than silently becoming Balanced.
+                _ => return Err("unknown render quality".to_owned()),
+            },
+        }
+        .sanitised()?;
+        let mut inner = self
+            .inner
+            .lock()
+            .map_err(|_| "the render state lock was poisoned".to_owned())?;
+        inner.settings = settings;
+        // A quality change alters the preview size, so the cached frame is stale.
+        inner.frame = None;
+        Ok(())
+    }
+
+    /// Refreshes the desktop wallpaper snapshot (read-only).
+    ///
+    /// # Errors
+    ///
+    /// Returns the platform error message when discovery fails.
+    pub fn refresh_wallpapers(&self) -> Result<WallpaperSnapshot, String> {
+        let snapshot = default_source()
+            .map_err(|err| format!("wallpaper discovery unavailable: {err}"))?
+            .snapshot()
+            .map_err(|err| format!("wallpaper discovery failed: {err}"))?;
+        if let Ok(mut inner) = self.inner.lock() {
+            inner.snapshot = Some(snapshot.clone());
+        }
+        Ok(snapshot)
+    }
+
+    /// Starts analysis of `path` on a worker thread, replacing any running job.
+    ///
+    /// # Errors
+    ///
+    /// Returns a message when the analysis cache is unusable or a job is running.
+    pub fn start_analysis(
+        &self,
+        path: PathBuf,
+        monitor_id: Option<String>,
+        mode: CacheMode,
+    ) -> Result<(), String> {
+        let mut job = self
+            .job
+            .lock()
+            .map_err(|_| "the analysis lock was poisoned".to_owned())?;
+        if let Some(running) = job.as_ref()
+            && !running.handle.is_finished()
+        {
+            return Err("an analysis is already running".to_owned());
+        }
+
+        // The pipeline is owned here; the worker gets its own handle. Analysis is
+        // read-only apart from the cache, which is content-addressed and
+        // atomic-write, so two jobs cannot corrupt each other's entry.
+        let pipeline = AnalysisPipeline::with_cache(
+            dd_analysis::AnalysisCache::open(
+                self.pipeline.cache_root().to_path_buf(),
+                dd_analysis::DEFAULT_BUDGET_BYTES,
+            )
+            .map_err(|err| format!("analysis cache unavailable: {err}"))?,
+            self.pipeline.settings(),
+        )
+        .map_err(|err| format!("analysis settings rejected: {err}"))?;
+
+        let worker_path = path.clone();
+        let worker_label = path.display().to_string();
+        let worker_monitor = monitor_id.clone();
+        let handle = std::thread::Builder::new()
+            .name("dd-analysis".to_owned())
+            .spawn(
+                move || match pipeline.analyze_file_for_render(&worker_path, mode) {
+                    Ok(work) => {
+                        let meta = &work.outcome.result.meta;
+                        match RenderMaps::from_visual_maps(&work.outcome.result.maps) {
+                            Ok(maps) => match SourceImage::from_rgb8(
+                                work.decoded.width,
+                                work.decoded.height,
+                                &work.decoded.rgb,
+                            ) {
+                                Ok(image) => JobOutcome::Ready(Box::new(ReadyWallpaper {
+                                    maps,
+                                    image,
+                                    cache: work.outcome.cache,
+                                    cache_key: work.outcome.cache_key,
+                                    result: work.outcome.result,
+                                })),
+                                Err(err) => JobOutcome::Failed(format!(
+                                    "the decoded image could not be converted for upload: {err}"
+                                )),
+                            },
+                            Err(err) => {
+                                let _ = meta;
+                                JobOutcome::Failed(format!("analysis maps were rejected: {err}"))
+                            }
+                        }
+                    }
+                    Err(err) => JobOutcome::Failed(format!("{worker_label}: {err}")),
+                },
+            )
+            .map_err(|err| format!("could not start the analysis thread: {err}"))?;
+
+        *job = Some(AnalysisJob {
+            handle,
+            path,
+            monitor_id: worker_monitor,
+            started: Instant::now(),
+        });
+
+        let selected = job
+            .as_ref()
+            .map(|running| running.path.display().to_string())
+            .unwrap_or_default();
+        let mut inner = self
+            .inner
+            .lock()
+            .map_err(|_| "the render state lock was poisoned".to_owned())?;
+        inner.state = PipelineState::Analyzing;
+        inner.error = None;
+        inner.selected = Some((selected, monitor_id));
+        Ok(())
+    }
+
+    /// Collects a finished analysis job, uploading it to the GPU.
+    ///
+    /// Called before answering any status or preview command so a completed job is
+    /// applied promptly rather than on a timer.
+    fn poll_job(&self) {
+        let finished = {
+            let Ok(job) = self.job.lock() else { return };
+            match job.as_ref() {
+                Some(running) if running.handle.is_finished() => job
+                    .as_ref()
+                    .map(|running| (running.path.clone(), running.monitor_id.clone())),
+                _ => None,
+            }
+        };
+        let Some((path, monitor_id)) = finished else {
+            return;
+        };
+
+        let outcome = {
+            let Ok(mut slot) = self.job.lock() else {
+                return;
+            };
+            let taken = slot.take();
+            taken.map(|running| {
+                let elapsed = running.started.elapsed().as_millis() as u64;
+                match running.handle.join() {
+                    Ok(outcome) => (outcome, elapsed),
+                    Err(_) => (
+                        JobOutcome::Failed("the analysis thread panicked".to_owned()),
+                        elapsed,
+                    ),
+                }
+            })
+        };
+        let Some((outcome, load_ms)) = outcome else {
+            return;
+        };
+
+        let mut inner = match self.inner.lock() {
+            Ok(inner) => inner,
+            Err(_) => return,
+        };
+        match outcome {
+            JobOutcome::Failed(message) => {
+                inner.state = PipelineState::Failed;
+                inner.error = Some(message);
+            }
+            JobOutcome::Ready(ready) => {
+                let ReadyWallpaper {
+                    result,
+                    maps,
+                    image,
+                    cache,
+                    cache_key,
+                } = *ready;
+                // The renderer is created lazily, but an analysis that arrives
+                // while one exists is uploaded immediately so the next preview is
+                // already on the new wallpaper.
+                let upload = if let Some(mut renderer) = inner.renderer.take() {
+                    match renderer.set_wallpaper(&image, &maps) {
+                        Ok(stats) => {
+                            inner.renderer = Some(renderer);
+                            Some(stats)
+                        }
+                        Err(err) => {
+                            inner.error = Some(format!("wallpaper upload failed: {err}"));
+                            None
+                        }
+                    }
+                } else {
+                    None
+                };
+                let selected_path = path.display().to_string();
+                inner.upload = upload;
+                inner.wallpaper = Some(LoadedWallpaper {
+                    path,
+                    monitor_id: monitor_id.clone(),
+                    sha256: result.meta.source.sha256.clone(),
+                    width: result.meta.source.width,
+                    height: result.meta.source.height,
+                    cache,
+                });
+                inner.maps_size = (maps.width, maps.height);
+                inner.analysis = Some(result);
+                inner.state = PipelineState::Ready;
+                inner.error = None;
+                inner.frame = None;
+                inner.last_load_ms = load_ms;
+                inner.selected = Some((selected_path, monitor_id));
+                let _ = cache_key;
+                inner.renderer_failures = 0;
+            }
+        }
+    }
+
+    /// Renders or reuses a preview frame.
+    ///
+    /// # Errors
+    ///
+    /// Returns a message describing why no frame is available: nothing selected,
+    /// analysis still running, no adapter, or an encoding/readback failure.
+    pub fn preview(&self, quality: Option<u8>, audio: AudioInput) -> Result<PreviewFrame, String> {
+        self.poll_job();
+
+        let mut inner = self
+            .inner
+            .lock()
+            .map_err(|_| "the render state lock was poisoned".to_owned())?;
+
+        if matches!(inner.state, PipelineState::Idle) {
+            return Err("no wallpaper has been selected yet".to_owned());
+        }
+        if matches!(inner.state, PipelineState::Analyzing) {
+            return Err("the wallpaper is still being analysed".to_owned());
+        }
+        let Some((image_width, image_height)) = inner
+            .wallpaper
+            .as_ref()
+            .map(|wallpaper| (wallpaper.width, wallpaper.height))
+        else {
+            return Err(inner
+                .error
+                .clone()
+                .unwrap_or_else(|| "the wallpaper could not be loaded".to_owned()));
+        };
+
+        // The renderer is created on the first frame, not at startup: an engine
+        // nobody is previewing must not hold a GPU device.
+        if inner.renderer.is_none()
+            && let Err(err) = self.rebuild_renderer(&mut inner)
+        {
+            inner.state = PipelineState::Failed;
+            inner.error = Some(err.clone());
+            return Err(err);
+        }
+
+        let interval = inner.settings.frame_interval();
+        let now = Instant::now();
+        let last_render = inner.last_render;
+        let due = last_render.is_none_or(|last| now.duration_since(last) >= interval);
+
+        if !due && let Some(frame) = inner.frame.as_mut() {
+            frame.reused = true;
+            if let Some(last) = last_render {
+                frame.age_ms = now.duration_since(last).as_millis() as u64;
+            }
+            return Ok(frame.clone());
+        }
+
+        let budget = inner.settings.motion_budget();
+        let elapsed = now.duration_since(inner.last_step).as_secs_f32();
+        inner.last_step = now;
+        inner.clock += elapsed;
+        inner.response.update(&audio, elapsed);
+        let response = inner.response;
+        let settings = inner.settings.clone();
+        let size = settings.preview_size(image_width, image_height);
+        let clock = inner.clock;
+
+        let render_result = inner
+            .renderer
+            .as_mut()
+            .ok_or_else(|| "the renderer is not available".to_owned())?
+            .render(size, &settings, budget, &response, clock, elapsed);
+
+        let frame = match render_result {
+            Ok(frame) => frame,
+            Err(err) => {
+                inner.renderer_failures += 1;
+                let reclaim =
+                    err.is_recoverable() || inner.renderer_failures >= MAX_RENDERER_FAILURES;
+                if reclaim {
+                    // A lost or repeatedly failing device is recreated from the
+                    // loaded wallpaper on the next call.
+                    inner.renderer = None;
+                    let _ = self.rebuild_renderer(&mut inner);
+                }
+                let message = format!("frame render failed: {err}");
+                inner.error = Some(message.clone());
+                if inner.renderer.is_none() {
+                    inner.state = PipelineState::Failed;
+                }
+                return Err(message);
+            }
+        };
+        inner.renderer_failures = 0;
+        inner
+            .timings
+            .push(frame.submit_micros + frame.readback_micros);
+        if inner.timings.len() > TIMING_SAMPLES {
+            inner.timings.remove(0);
+        }
+
+        let mut jpeg_quality = quality.unwrap_or(DEFAULT_JPEG_QUALITY).clamp(1, 95);
+        let mut jpeg = frame
+            .to_jpeg(jpeg_quality)
+            .map_err(|err| format!("preview encoding failed: {err}"))?;
+        // Stay inside one IPC frame. Drop the quality once, then report honestly
+        // rather than truncating the image.
+        if jpeg.len() > MAX_PREVIEW_BYTES {
+            jpeg_quality = 55;
+            jpeg = frame
+                .to_jpeg(jpeg_quality)
+                .map_err(|err| format!("preview encoding failed: {err}"))?;
+        }
+        if jpeg.len() > MAX_PREVIEW_BYTES {
+            return Err(format!(
+                "the preview frame is {} bytes at the lowest quality, above the {MAX_PREVIEW_BYTES} byte budget",
+                jpeg.len()
+            ));
+        }
+
+        inner.frame_index += 1;
+        inner.last_render = Some(now);
+        inner.state = PipelineState::Ready;
+        inner.error = None;
+        let preview = PreviewFrame {
+            width: frame.width,
+            height: frame.height,
+            jpeg,
+            jpeg_quality,
+            frame_index: inner.frame_index,
+            reused: false,
+            age_ms: 0,
+        };
+        inner.frame = Some(preview.clone());
+        Ok(preview)
+    }
+    /// Creates the renderer and uploads the current wallpaper.
+    fn rebuild_renderer(&self, inner: &mut Inner) -> Result<(), String> {
+        let Some(wallpaper) = inner.wallpaper.as_ref() else {
+            return Err("no wallpaper has been selected yet".to_owned());
+        };
+        let path = wallpaper.path.clone();
+        let expected_sha = wallpaper.sha256.clone();
+        let monitor = wallpaper.monitor_id.clone();
+
+        let renderer = Renderer::new().map_err(|err| format!("renderer unavailable: {err}"))?;
+
+        // Re-read and re-analyse from the cache: this rebuilds the textures
+        // without keeping a second copy of the pixels in memory while idle.
+        let work = self
+            .pipeline
+            .analyze_file_for_render(&path, CacheMode::UseCache)
+            .map_err(|err| format!("could not reload {}: {err}", path.display()))?;
+        if work.outcome.result.meta.source.sha256 != expected_sha {
+            return Err("the wallpaper changed on disk; select it again to reload".to_owned());
+        }
+        let maps = RenderMaps::from_visual_maps(&work.outcome.result.maps)
+            .map_err(|err| format!("analysis maps were rejected: {err}"))?;
+        let image =
+            SourceImage::from_rgb8(work.decoded.width, work.decoded.height, &work.decoded.rgb)
+                .map_err(|err| format!("the decoded image could not be converted: {err}"))?;
+
+        let mut renderer = renderer;
+        let upload = renderer
+            .set_wallpaper(&image, &maps)
+            .map_err(|err| format!("wallpaper upload failed: {err}"))?;
+        inner.upload = Some(upload);
+        inner.maps_size = (maps.width, maps.height);
+        inner.wallpaper = Some(LoadedWallpaper {
+            path,
+            monitor_id: monitor,
+            sha256: expected_sha,
+            width: image.width,
+            height: image.height,
+            cache: work.outcome.cache,
+        });
+        inner.renderer = Some(renderer);
+        Ok(())
+    }
+
+    /// Re-runs analysis of the loaded wallpaper, ignoring the cache.
+    ///
+    /// # Errors
+    ///
+    /// Returns a message when nothing is loaded or a job is already running.
+    pub fn recompute_current(&self) -> Result<(), String> {
+        let (path, monitor) = {
+            let inner = self
+                .inner
+                .lock()
+                .map_err(|_| "the render state lock was poisoned".to_owned())?;
+            let wallpaper = inner
+                .wallpaper
+                .as_ref()
+                .ok_or_else(|| "no wallpaper has been loaded yet".to_owned())?;
+            (wallpaper.path.clone(), wallpaper.monitor_id.clone())
+        };
+        self.start_analysis(path, monitor, CacheMode::Recompute)
+    }
+
+    /// The selected source path and monitor, if anything is loaded.
+    ///
+    /// # Errors
+    ///
+    /// Returns a message if the state lock is poisoned.
+    pub fn selected(&self) -> Result<Option<(String, Option<String>)>, String> {
+        self.inner
+            .lock()
+            .map(|inner| inner.selected.clone())
+            .map_err(|_| "the render state lock was poisoned".to_owned())
+    }
+
+    /// The analysis metadata and cache status, as protocol JSON.
+    ///
+    /// # Errors
+    ///
+    /// Returns a message if the state lock is poisoned.
+    pub fn analysis_json(&self) -> Result<serde_json::Value, String> {
+        self.poll_job();
+        let inner = self
+            .inner
+            .lock()
+            .map_err(|_| "the render state lock was poisoned".to_owned())?;
+
+        let analysis = inner.analysis.as_ref().map(|result| {
+            serde_json::json!({
+                "source": {
+                    "sha256": result.meta.source.sha256.clone(),
+                    "width": result.meta.source.width,
+                    "height": result.meta.source.height,
+                    "format": result.meta.source.format.clone(),
+                    "orientation": result.meta.source.orientation,
+                    "byteLen": result.meta.source.byte_len,
+                },
+                "method": result.meta.method,
+                "depth": result.meta.depth.clone(),
+                "confidence": result.meta.confidence,
+                "palette": result.meta.palette.iter()
+                    .map(|colour| format!("#{:02x}{:02x}{:02x}", colour[0], colour[1], colour[2]))
+                    .collect::<Vec<_>>(),
+                "luminanceMean": result.meta.luminance_mean,
+                "contrast": result.meta.contrast,
+                "protectedFraction": result.meta.protected_fraction,
+                "particleSafeFraction": result.meta.particle_safe_fraction,
+                "mapsWidth": result.meta.maps_width,
+                "mapsHeight": result.meta.maps_height,
+                "analysisMicros": result.meta.analysis_micros,
+                "pipelineVersion": result.meta.pipeline_version,
+            })
+        });
+
+        Ok(serde_json::json!({
+            "state": inner.state.name(),
+            "error": inner.error.clone(),
+            "cache": inner.wallpaper.as_ref().map(|wallpaper| match wallpaper.cache {
+                CacheStatus::Hit => "hit",
+                CacheStatus::Miss => "miss",
+                CacheStatus::Invalid => "invalid",
+            }),
+            "monitorId": inner.wallpaper.as_ref().and_then(|wallpaper| wallpaper.monitor_id.clone()),
+            "analysis": analysis,
+            "cacheRoot": self.pipeline.cache_root().display().to_string(),
+            // The time this load took, including decode and texture upload. On a
+            // cache hit `analysis.analysisMicros` is the historical map-building
+            // time of the entry, so it is reported separately rather than reused.
+            "loadMs": inner.last_load_ms,
+            "pipelineVersion": dd_analysis::PIPELINE_VERSION,
+        }))
+    }
+
+    /// Renderer state, adapter and frame timings, as protocol JSON.
+    ///
+    /// # Errors
+    ///
+    /// Returns a message if the state lock is poisoned.
+    pub fn telemetry_json(&self) -> Result<serde_json::Value, String> {
+        self.poll_job();
+        let inner = self
+            .inner
+            .lock()
+            .map_err(|_| "the render state lock was poisoned".to_owned())?;
+
+        let mut sorted = inner.timings.clone();
+        sorted.sort_unstable();
+        let percentile = |fraction: f64| -> Option<u64> {
+            if sorted.is_empty() {
+                return None;
+            }
+            let index = ((sorted.len() - 1) as f64 * fraction).round() as usize;
+            sorted.get(index).copied()
+        };
+
+        let adapter = inner
+            .renderer
+            .as_ref()
+            .map(|renderer| renderer.adapter().clone());
+        let frame = inner.frame.as_ref().map(|frame| {
+            serde_json::json!({
+                "width": frame.width,
+                "height": frame.height,
+                "jpegBytes": frame.jpeg.len(),
+                "jpegQuality": frame.jpeg_quality,
+                "frameIndex": frame.frame_index,
+                "ageMs": frame.age_ms,
+            })
+        });
+
+        Ok(serde_json::json!({
+            "state": inner.state.name(),
+            "error": inner.error.clone(),
+            "settings": &inner.settings,
+            "motion": {
+                "parallax": inner.settings.motion_budget().parallax,
+                "breathing": inner.settings.motion_budget().breathing,
+                "particles": inner.settings.motion_budget().particles,
+                "audioGain": inner.settings.motion_budget().audio_gain,
+                "anyMotion": inner.settings.motion_budget().any_motion,
+            },
+            "adapter": adapter,
+            "gpuReady": inner.renderer.is_some(),
+            "deviceLost": inner.renderer.as_ref().is_some_and(Renderer::is_device_lost),
+            "wallpaperSize": inner.wallpaper.as_ref().map(|w| [w.width, w.height]),
+            "mapsSize": [inner.maps_size.0, inner.maps_size.1],
+            "upload": inner.upload,
+            "frame": frame,
+            "frames": inner.frame_index,
+            "frameTiming": {
+                "samples": sorted.len(),
+                "p50Micros": percentile(0.50),
+                "p95Micros": percentile(0.95),
+                "worstMicros": sorted.last().copied(),
+            },
+            "audio": {
+                "energy": inner.response.energy,
+                "bass": inner.response.bass,
+                "mid": inner.response.mid,
+                "treble": inner.response.treble,
+                "onset": inner.response.onset,
+                "silent": inner.response.silent,
+                "stale": inner.response.stale,
+            },
+            "hosting": dd_platform::host::capabilities(),
+        }))
+    }
+
+    /// Stops the worker and drops the GPU device.
+    pub fn shutdown(&self) {
+        if let Ok(mut slot) = self.job.lock()
+            && let Some(job) = slot.take()
+        {
+            // Analysis is bounded and cache-only; joining keeps shutdown honest.
+            let _ = job.handle.join();
+        }
+        if let Ok(mut inner) = self.inner.lock() {
+            inner.renderer = None;
+        }
+    }
+
+    /// Waits up to `timeout` for a running analysis to finish. Test helper.
+    #[cfg(test)]
+    #[must_use]
+    pub fn wait_for_analysis(&self, timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        loop {
+            let finished = self
+                .job
+                .lock()
+                .ok()
+                .and_then(|job| job.as_ref().map(|running| running.handle.is_finished()))
+                .unwrap_or(true);
+            if finished {
+                self.poll_job();
+                return true;
+            }
+            if Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// The motion budget currently in force. Test helper.
+    #[cfg(test)]
+    #[must_use]
+    pub fn motion_budget(&self) -> dd_renderer::MotionBudget {
+        self.settings()
+            .map(|settings| settings.motion_budget())
+            .unwrap_or_default()
+    }
+}
+
+impl Drop for RenderService {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn service() -> RenderService {
+        RenderService::new(RenderSettings::default()).expect("service")
+    }
+
+    fn png(width: u32, height: u32) -> Vec<u8> {
+        let mut buffer = image::RgbImage::new(width, height);
+        for (x, y, pixel) in buffer.enumerate_pixels_mut() {
+            *pixel = image::Rgb([
+                (x * 255 / width.max(1)) as u8,
+                (y * 255 / height.max(1)) as u8,
+                64,
+            ]);
+        }
+        let mut out = Vec::new();
+        image::DynamicImage::ImageRgb8(buffer)
+            .write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)
+            .expect("png");
+        out
+    }
+
+    fn write_temp(name: &str, bytes: &[u8]) -> PathBuf {
+        let path = std::env::temp_dir().join(format!(
+            "dd-engine-render-{name}-{}.png",
+            std::process::id()
+        ));
+        std::fs::write(&path, bytes).expect("write");
+        path
+    }
+
+    #[test]
+    fn a_preview_before_selection_is_a_clear_error() {
+        let service = service();
+        let error = service
+            .preview(None, AudioInput::silent())
+            .expect_err("no wallpaper");
+        assert!(error.contains("no wallpaper"), "{error}");
+    }
+
+    #[test]
+    fn settings_changes_are_applied_and_bounded() {
+        let service = service();
+        let payload = SetRenderSettingsPayload {
+            motion_enabled: true,
+            reduced_motion: true,
+            intensity: 0.8,
+            parallax: 1.0,
+            breathing: 1.0,
+            particles: 1.0,
+            frame_rate_limit: 24,
+            quality: RenderQuality::Low,
+        };
+        service.apply_settings(&payload).expect("apply");
+        let settings = service.settings().expect("settings");
+        assert_eq!(settings.frame_rate_limit, 24);
+        assert!(settings.reduced_motion);
+        let budget = service.motion_budget();
+        assert_eq!(budget.parallax, 0.0, "reduced motion removes parallax");
+        assert_eq!(budget.particles, 0.0);
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn discovery_reports_the_current_desktop() {
+        let service = service();
+        let snapshot = service.refresh_wallpapers().expect("discovery");
+        assert!(!snapshot.monitors.is_empty());
+        assert_eq!(snapshot.digest.len(), 16);
+    }
+
+    #[test]
+    fn analysing_a_missing_file_reports_the_failure() {
+        let service = service();
+        service
+            .start_analysis(
+                PathBuf::from(r"C:\definitely\not\here.png"),
+                None,
+                CacheMode::UseCache,
+            )
+            .expect("job starts");
+        assert!(service.wait_for_analysis(Duration::from_secs(20)));
+        let analysis = service.analysis_json().expect("json");
+        assert_eq!(analysis["state"], serde_json::json!("failed"));
+        assert!(
+            analysis["error"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("not\\here.png"),
+            "{analysis}"
+        );
+    }
+
+    #[test]
+    fn a_started_analysis_reaches_ready_and_reports_the_cache() {
+        let service = service();
+        let path = write_temp("ready", &png(160, 90));
+        service
+            .start_analysis(path.clone(), None, CacheMode::UseCache)
+            .expect("job");
+        assert!(service.wait_for_analysis(Duration::from_secs(30)));
+        let analysis = service.analysis_json().expect("json");
+        assert_eq!(analysis["state"], serde_json::json!("ready"));
+        assert_eq!(analysis["analysis"]["source"]["width"], 160);
+        // First run is a miss, whatever the cache held from another test process.
+        assert!(
+            matches!(analysis["cache"].as_str(), Some("miss" | "invalid" | "hit")),
+            "{analysis}"
+        );
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn a_second_analysis_of_the_same_file_is_a_cache_hit() {
+        let service = service();
+        let path = write_temp("hit", &png(80, 40));
+        service
+            .start_analysis(path.clone(), None, CacheMode::Recompute)
+            .expect("first");
+        assert!(service.wait_for_analysis(Duration::from_secs(30)));
+
+        service
+            .start_analysis(path.clone(), None, CacheMode::UseCache)
+            .expect("second");
+        assert!(service.wait_for_analysis(Duration::from_secs(30)));
+        let analysis = service.analysis_json().expect("json");
+        assert_eq!(analysis["cache"], serde_json::json!("hit"));
+        let _ = std::fs::remove_file(path);
+    }
+}

@@ -56,12 +56,11 @@ Write-Host "rustc: $((& rustc --version 2>&1))"
 # claims to exist is worse than an absent one. See docs/ADR/0006.
 # ---------------------------------------------------------------------------
 if (-not $SkipDeferredGuard) {
-    Write-Section 'Gate 0 deferred-crate guard'
-    # Gate 1 added dd-audio and dd-dsp; those are real, tested crates now.
-    # Everything below still belongs to a later gate.
+    Write-Section 'Deferred-crate guard'
+    # Gate 1 added dd-audio and dd-dsp; Gate 2 added dd-analysis, dd-renderer and
+    # dd-platform. Those are real, tested crates now. Everything below still
+    # belongs to a later gate.
     $deferred = @(
-        'crates/dd-analysis',
-        'crates/dd-renderer',
         'crates/dd-package',
         'crates/dd-steam',
         'crates/dd-desktop-automation'

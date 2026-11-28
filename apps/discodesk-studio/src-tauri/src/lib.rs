@@ -63,6 +63,13 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::engine_status,
             commands::audio_telemetry,
+            commands::wallpapers,
+            commands::wallpaper_analysis,
+            commands::select_wallpaper,
+            commands::analyze_wallpaper,
+            commands::set_render_settings,
+            commands::render_telemetry,
+            commands::preview_frame,
             commands::engine_endpoint,
             commands::engine_disconnect
         ])

@@ -20,6 +20,17 @@ path = "src/main.rs"
 [lints]
 workspace = true
 
+# `cargo build` alone does not enable Tauri's embedded-asset serving. Without this
+# feature a release build loads `devUrl` (a Vite dev server that is not running in
+# production) and every window shows the WebView2 "can't reach this page" error.
+# Making it a default feature means `cargo build --release -p discodesk-studio`,
+# which is what `scripts/check.ps1` and the Visual Studio tasks use, produces a
+# Studio that actually serves its UI. `tauri dev` still prefers `devUrl` because
+# the dev cfg takes precedence.
+[features]
+default = ["custom-protocol"]
+custom-protocol = ["tauri/custom-protocol"]
+
 [build-dependencies]
 tauri-build = { workspace = true }
 

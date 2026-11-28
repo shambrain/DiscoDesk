@@ -6,20 +6,41 @@ vi.mock('./api', () => ({
   fetchAudioTelemetry: vi.fn(),
   fetchEndpoint: vi.fn(),
   disconnectFromEngine: vi.fn(),
+  fetchWallpapers: vi.fn(),
+  fetchWallpaperAnalysis: vi.fn(),
+  fetchRenderTelemetry: vi.fn(),
+  fetchPreviewFrame: vi.fn(),
+  selectWallpaper: vi.fn(),
+  analyzeWallpaper: vi.fn(),
+  saveRenderSettings: vi.fn(),
 }));
 
 import App from './App';
 import {
+  analyzeWallpaper,
   disconnectFromEngine,
   fetchAudioTelemetry,
   fetchEndpoint,
   fetchEngineStatus,
+  fetchPreviewFrame,
+  fetchRenderTelemetry,
+  fetchWallpaperAnalysis,
+  fetchWallpapers,
+  saveRenderSettings,
+  selectWallpaper,
 } from './api';
 
 const mockedStatus = vi.mocked(fetchEngineStatus);
 const mockedAudio = vi.mocked(fetchAudioTelemetry);
 const mockedEndpoint = vi.mocked(fetchEndpoint);
 const mockedDisconnect = vi.mocked(disconnectFromEngine);
+const mockedWallpapers = vi.mocked(fetchWallpapers);
+const mockedAnalysis = vi.mocked(fetchWallpaperAnalysis);
+const mockedRender = vi.mocked(fetchRenderTelemetry);
+const mockedPreview = vi.mocked(fetchPreviewFrame);
+const mockedSelect = vi.mocked(selectWallpaper);
+const mockedAnalyze = vi.mocked(analyzeWallpaper);
+const mockedSaveSettings = vi.mocked(saveRenderSettings);
 
 const audioPayload = {
   engineState: 'AudioActive',
@@ -61,12 +82,76 @@ const connectedPayload = {
   },
 };
 
+const wallpaperPayload = {
+  backend: 'windows-idesktopwallpaper',
+  slideshow: 'disabled',
+  monitors: [{ monitorId: 'DISPLAY1', width: 3840, height: 2160, attached: true }],
+  sources: [{ path: 'C:\\\\pics\\\\a.jpg', monitors: ['DISPLAY1'] }],
+  selected: { path: 'C:\\\\pics\\\\a.jpg', monitorId: 'DISPLAY1' },
+  hosting: { wallpaperHosting: false },
+};
+
+const analysisPayload = {
+  state: 'ready',
+  cache: 'hit',
+  error: null,
+  loadMs: 240,
+  analysis: {
+    source: { sha256: 'abc', width: 4124, height: 2626, format: 'jpg' },
+    method: 'heuristic',
+    depth: { source: 'heuristic', confidence: 45 },
+    confidence: 61,
+    palette: ['#282828', '#d83888'],
+    protectedFraction: 0.2,
+    particleSafeFraction: 0.44,
+  },
+};
+
+const renderPayload = {
+  state: 'ready',
+  gpuReady: true,
+  deviceLost: false,
+  error: null,
+  adapter: {
+    name: 'AMD Radeon RX 6700 XT',
+    backend: 'Dx12',
+    deviceType: 'DiscreteGpu',
+    softwareFallback: false,
+  },
+  upload: { uploadMicros: 2400 },
+  frameTiming: { samples: 12, p50Micros: 1340, p95Micros: 11313 },
+  audio: { silent: false, stale: false },
+};
+
+const previewPayload = {
+  image: 'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQ==',
+  width: 1280,
+  height: 814,
+  jpegBytes: 4096,
+  frameIndex: 3,
+  reused: false,
+};
+
 beforeEach(() => {
   mockedStatus.mockReset();
   mockedAudio.mockReset();
   mockedEndpoint.mockReset();
   mockedDisconnect.mockReset();
+  mockedWallpapers.mockReset();
+  mockedAnalysis.mockReset();
+  mockedRender.mockReset();
+  mockedPreview.mockReset();
+  mockedSelect.mockReset();
+  mockedAnalyze.mockReset();
+  mockedSaveSettings.mockReset();
   mockedAudio.mockResolvedValue(audioPayload);
+  mockedWallpapers.mockResolvedValue(wallpaperPayload);
+  mockedAnalysis.mockResolvedValue(analysisPayload);
+  mockedRender.mockResolvedValue(renderPayload);
+  mockedPreview.mockResolvedValue(previewPayload);
+  mockedSelect.mockResolvedValue(analysisPayload);
+  mockedAnalyze.mockResolvedValue(analysisPayload);
+  mockedSaveSettings.mockResolvedValue(renderPayload);
   mockedEndpoint.mockResolvedValue(String.raw`\\.\pipe\discodesk-engine-test`);
   mockedDisconnect.mockResolvedValue(undefined);
 });
@@ -199,5 +284,42 @@ describe('App', () => {
       expect(screen.getByText(/could not reach the engine bridge/i)).toBeInTheDocument();
     });
     expect(screen.queryByText('Engine connected')).not.toBeInTheDocument();
+  });
+  it('shows the engine-rendered preview and the real adapter', async () => {
+    mockedStatus.mockResolvedValue(connectedPayload);
+
+    render(<App />);
+
+    const image = await screen.findByAltText(
+      'The desktop wallpaper, rendered by the DiscoDesk engine',
+    );
+    expect(image.getAttribute('src')).toMatch(/^data:image\/jpeg;base64,/);
+    expect(screen.getByText(/AMD Radeon RX 6700 XT/)).toBeInTheDocument();
+    expect(screen.getByText(/61% confidence/)).toBeInTheDocument();
+    expect(screen.getByText(/reused from cache/)).toBeInTheDocument();
+  });
+
+  it('says desktop hosting is not part of this milestone', async () => {
+    mockedStatus.mockResolvedValue(connectedPayload);
+
+    render(<App />);
+
+    await screen.findByAltText('The desktop wallpaper, rendered by the DiscoDesk engine');
+    expect(screen.getByText(/next milestone/)).toBeInTheDocument();
+  });
+
+  it('sends a control change to the engine once it settles', async () => {
+    mockedStatus.mockResolvedValue(connectedPayload);
+
+    render(<App />);
+
+    const reduced = await screen.findByLabelText('Reduced motion');
+    reduced.click();
+
+    await waitFor(() => {
+      expect(mockedSaveSettings).toHaveBeenCalled();
+    });
+    const settings = mockedSaveSettings.mock.calls.at(-1)?.[0];
+    expect(settings?.reducedMotion).toBe(true);
   });
 });

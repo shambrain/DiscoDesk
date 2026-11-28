@@ -1,0 +1,388 @@
+/**
+ * Translation from the engine's wallpaper payloads to view models.
+ *
+ * Free of React and of Tauri, like `connection.ts`, so it can be tested directly.
+ * Nothing here invents a value: an unknown field is reported as unknown, and a
+ * payload that does not match the contract produces an explicit "unexpected"
+ * state rather than a plausible-looking default.
+ */
+
+export type RenderSettings = {
+  motionEnabled: boolean;
+  reducedMotion: boolean;
+  intensity: number;
+  parallax: number;
+  breathing: number;
+  particles: number;
+  frameRateLimit: number;
+  quality: 'low' | 'balanced' | 'high';
+};
+
+/** The defaults the engine ships with, identical to `dd_renderer::RenderSettings`. */
+export const defaultRenderSettings: RenderSettings = {
+  motionEnabled: true,
+  reducedMotion: false,
+  intensity: 0.45,
+  parallax: 0.35,
+  breathing: 0.3,
+  particles: 0.25,
+  frameRateLimit: 60,
+  quality: 'balanced',
+};
+
+export const FRAME_RATE_CHOICES = [15, 24, 30, 60] as const;
+
+export interface MonitorView {
+  id: string;
+  width: number;
+  height: number;
+  attached: boolean;
+}
+
+export interface WallpaperSourceView {
+  path: string;
+  /** Last two path segments, for display. */
+  shortPath: string;
+  /** Monitor ids that show this image. */
+  monitors: string[];
+}
+
+export interface WallpaperView {
+  kind: 'ready' | 'empty' | 'unavailable';
+  label: string;
+  detail?: string;
+  sources: WallpaperSourceView[];
+  monitors: MonitorView[];
+  selectedPath?: string;
+  hosting: boolean;
+}
+
+export interface AnalysisView {
+  kind: 'ready' | 'analyzing' | 'idle' | 'failed' | 'unavailable';
+  label: string;
+  detail?: string;
+  cache?: 'hit' | 'miss' | 'invalid';
+  confidence?: number;
+  method?: string;
+  depthSource?: string;
+  depthConfidence?: number;
+  dimensions?: string;
+  format?: string;
+  sha256?: string;
+  palette: string[];
+  protectedFraction?: number;
+  particleSafeFraction?: number;
+  loadMs?: number;
+}
+
+export interface RenderView {
+  kind: 'ready' | 'idle' | 'failed' | 'unavailable';
+  adapterName?: string;
+  backend?: string;
+  deviceType?: string;
+  softwareFallback: boolean;
+  gpuReady: boolean;
+  deviceLost: boolean;
+  frameMs?: number;
+  p50Ms?: number;
+  p95Ms?: number;
+  uploadMs?: number;
+  samples?: number;
+  audioSilent?: boolean;
+  audioStale?: boolean;
+  detail?: string;
+}
+
+export interface PreviewView {
+  kind: 'none' | 'frame' | 'error';
+  src?: string;
+  width?: number;
+  height?: number;
+  bytes?: number;
+  frameIndex?: number;
+  reused?: boolean;
+  detail?: string;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function readString(source: Record<string, unknown>, key: string): string | null {
+  const value = source[key];
+  return typeof value === 'string' ? value : null;
+}
+
+function readNumber(source: Record<string, unknown>, key: string): number | null {
+  const value = source[key];
+  return typeof value === 'number' && Number.isFinite(value) ? value : null;
+}
+
+function readBoolean(source: Record<string, unknown>, key: string): boolean | null {
+  const value = source[key];
+  return typeof value === 'boolean' ? value : null;
+}
+
+/** The last two segments of a path, for display without the private tree. */
+export function shortenPath(path: string): string {
+  const parts = path.split(/[\\/]/).filter((part) => part.length > 0);
+  if (parts.length <= 2) {
+    return path;
+  }
+  return parts.slice(-2).join('/');
+}
+
+const EMPTY_WALLPAPERS: WallpaperView = {
+  kind: 'unavailable',
+  label: 'Wallpaper source unavailable',
+  sources: [],
+  monitors: [],
+  hosting: false,
+};
+
+export function describeWallpapers(raw: unknown): WallpaperView {
+  if (!isRecord(raw)) {
+    return { ...EMPTY_WALLPAPERS, detail: 'the engine returned no wallpaper object' };
+  }
+
+  const monitors: MonitorView[] = [];
+  if (Array.isArray(raw.monitors)) {
+    for (const entry of raw.monitors) {
+      if (!isRecord(entry)) {
+        continue;
+      }
+      const id = readString(entry, 'monitorId');
+      if (id === null) {
+        continue;
+      }
+      monitors.push({
+        id,
+        width: readNumber(entry, 'width') ?? 0,
+        height: readNumber(entry, 'height') ?? 0,
+        attached: readBoolean(entry, 'attached') ?? false,
+      });
+    }
+  }
+
+  const sources: WallpaperSourceView[] = [];
+  if (Array.isArray(raw.sources)) {
+    for (const entry of raw.sources) {
+      if (!isRecord(entry)) {
+        continue;
+      }
+      const path = readString(entry, 'path');
+      if (path === null) {
+        continue;
+      }
+      const owners = Array.isArray(entry.monitors)
+        ? entry.monitors.filter((monitor): monitor is string => typeof monitor === 'string')
+        : [];
+      sources.push({ path, shortPath: shortenPath(path), monitors: owners });
+    }
+  }
+
+  const hosting = isRecord(raw.hosting)
+    ? readBoolean(raw.hosting, 'wallpaperHosting') === true
+    : false;
+
+  const attached = monitors.filter((monitor) => monitor.attached);
+  const selectedRaw = isRecord(raw.selected) ? raw.selected : null;
+  const selectedPath = selectedRaw === null ? undefined : readString(selectedRaw, 'path') ?? undefined;
+
+  if (sources.length === 0) {
+    return {
+      kind: 'empty',
+      label: 'No image on the desktop',
+      detail:
+        'Windows reports a solid colour or no wallpaper on the attached displays, so there is nothing to analyse.',
+      sources,
+      monitors,
+      hosting,
+    };
+  }
+
+  return {
+    kind: 'ready',
+    label:
+      attached.length === 1
+        ? 'Desktop wallpaper discovered'
+        : `${attached.length} displays discovered`,
+    detail:
+      sources.length === 1
+        ? 'One image is shown by every attached display.'
+        : `${sources.length} distinct images; choose the one to drive the scene.`,
+    sources,
+    monitors,
+    selectedPath,
+    hosting,
+  };
+}
+
+const CACHE_LABELS: Record<string, string> = {
+  hit: 'reused from cache',
+  miss: 'analysed now',
+  invalid: 'cache entry replaced',
+};
+
+/** The human label for a cache status, or null when there is none. */
+export function cacheLabel(cache: AnalysisView['cache']): string | null {
+  return cache === undefined ? null : CACHE_LABELS[cache] ?? null;
+}
+
+export function describeAnalysis(raw: unknown): AnalysisView {
+  if (!isRecord(raw)) {
+    return {
+      kind: 'unavailable',
+      label: 'Analysis unavailable',
+      palette: [],
+      detail: 'the engine returned no analysis object',
+    };
+  }
+
+  const state = readString(raw, 'state') ?? 'unknown';
+  const error = readString(raw, 'error');
+  const cacheRaw = readString(raw, 'cache');
+  const cache =
+    cacheRaw === 'hit' || cacheRaw === 'miss' || cacheRaw === 'invalid' ? cacheRaw : undefined;
+  const analysis = isRecord(raw.analysis) ? raw.analysis : null;
+
+  const base: AnalysisView = {
+    kind:
+      state === 'ready'
+        ? 'ready'
+        : state === 'analyzing'
+          ? 'analyzing'
+          : state === 'failed'
+            ? 'failed'
+            : state === 'idle'
+              ? 'idle'
+              : 'unavailable',
+    label:
+      state === 'ready'
+        ? 'Wallpaper analysed'
+        : state === 'analyzing'
+          ? 'Analysing the wallpaper'
+          : state === 'failed'
+            ? 'Analysis failed'
+            : state === 'idle'
+              ? 'No wallpaper selected'
+              : 'Unknown analysis state',
+    palette: [],
+    cache,
+    loadMs: readNumber(raw, 'loadMs') ?? undefined,
+    detail: error ?? undefined,
+  };
+
+  if (cache !== undefined) {
+    base.detail = [CACHE_LABELS[cache], base.detail].filter(Boolean).join(' · ');
+  }
+
+  if (analysis === null) {
+    return base;
+  }
+
+  const source = isRecord(analysis.source) ? analysis.source : null;
+  const depth = isRecord(analysis.depth) ? analysis.depth : null;
+  const width = source === null ? null : readNumber(source, 'width');
+  const height = source === null ? null : readNumber(source, 'height');
+
+  return {
+    ...base,
+    confidence: readNumber(analysis, 'confidence') ?? undefined,
+    method: readString(analysis, 'method') ?? undefined,
+    depthSource: depth === null ? undefined : readString(depth, 'source') ?? undefined,
+    depthConfidence: depth === null ? undefined : readNumber(depth, 'confidence') ?? undefined,
+    dimensions:
+      width !== null && height !== null && width > 0 ? `${width} × ${height}` : undefined,
+    format: source === null ? undefined : readString(source, 'format') ?? undefined,
+    sha256: source === null ? undefined : readString(source, 'sha256') ?? undefined,
+    palette: Array.isArray(analysis.palette)
+      ? analysis.palette.filter((entry): entry is string => typeof entry === 'string')
+      : [],
+    protectedFraction: readNumber(analysis, 'protectedFraction') ?? undefined,
+    particleSafeFraction: readNumber(analysis, 'particleSafeFraction') ?? undefined,
+  };
+}
+
+export function describeRender(raw: unknown): RenderView {
+  if (!isRecord(raw)) {
+    return {
+      kind: 'unavailable',
+      softwareFallback: false,
+      gpuReady: false,
+      deviceLost: false,
+      detail: 'the engine returned no render telemetry',
+    };
+  }
+
+  const adapter = isRecord(raw.adapter) ? raw.adapter : null;
+  const timing = isRecord(raw.frameTiming) ? raw.frameTiming : null;
+  const frame = isRecord(raw.frame) ? raw.frame : null;
+  const audio = isRecord(raw.audio) ? raw.audio : null;
+  const upload = isRecord(raw.upload) ? raw.upload : null;
+  const state = readString(raw, 'state') ?? 'unknown';
+
+  const micros = (value: number | null): number | undefined =>
+    value === null ? undefined : Math.round(value / 10) / 100;
+
+  return {
+    kind:
+      state === 'ready'
+        ? 'ready'
+        : state === 'failed'
+          ? 'failed'
+          : state === 'idle'
+            ? 'idle'
+            : 'unavailable',
+    adapterName: adapter === null ? undefined : readString(adapter, 'name') ?? undefined,
+    backend: adapter === null ? undefined : readString(adapter, 'backend') ?? undefined,
+    deviceType: adapter === null ? undefined : readString(adapter, 'deviceType') ?? undefined,
+    softwareFallback:
+      adapter === null ? false : readBoolean(adapter, 'softwareFallback') === true,
+    gpuReady: readBoolean(raw, 'gpuReady') === true,
+    deviceLost: readBoolean(raw, 'deviceLost') === true,
+    frameMs: micros(timing === null ? null : readNumber(timing, 'p50Micros')),
+    p50Ms: micros(timing === null ? null : readNumber(timing, 'p50Micros')),
+    p95Ms: micros(timing === null ? null : readNumber(timing, 'p95Micros')),
+    uploadMs: micros(upload === null ? null : readNumber(upload, 'uploadMicros')),
+    samples: timing === null ? undefined : readNumber(timing, 'samples') ?? undefined,
+    audioSilent: audio === null ? undefined : readBoolean(audio, 'silent') ?? undefined,
+    audioStale: audio === null ? undefined : readBoolean(audio, 'stale') ?? undefined,
+    detail:
+      readString(raw, 'error') ??
+      (frame === null ? 'no preview frame has been requested yet' : undefined),
+  };
+}
+
+/** Accepts only a JPEG data URL produced by the engine's renderer. */
+export function describePreview(raw: unknown): PreviewView {
+  if (!isRecord(raw)) {
+    return { kind: 'error', detail: 'the engine returned no frame object' };
+  }
+
+  const image = readString(raw, 'image');
+  if (image === null || !image.startsWith('data:image/jpeg;base64,')) {
+    return {
+      kind: 'error',
+      detail: 'the engine returned something that is not a rendered JPEG frame',
+    };
+  }
+
+  return {
+    kind: 'frame',
+    src: image,
+    width: readNumber(raw, 'width') ?? undefined,
+    height: readNumber(raw, 'height') ?? undefined,
+    bytes: readNumber(raw, 'jpegBytes') ?? undefined,
+    frameIndex: readNumber(raw, 'frameIndex') ?? undefined,
+    reused: readBoolean(raw, 'reused') ?? false,
+  };
+}
+
+/** A short explanation of why a control's request failed. */
+export function describeControlError(error: unknown): string {
+  if (error instanceof Error) {
+    return error.message;
+  }
+  return typeof error === 'string' ? error : 'the engine did not accept the change';
+}

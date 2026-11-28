@@ -67,6 +67,31 @@ struct Cli {
     /// Ask the engine to stop audio capture before sampling.
     #[arg(long)]
     stop: bool,
+
+    /// Print the desktop wallpaper discovery snapshot (read-only) and exit.
+    #[arg(long)]
+    wallpapers: bool,
+
+    /// Print the current wallpaper analysis result and exit.
+    #[arg(long)]
+    analysis: bool,
+
+    /// Print renderer telemetry (adapter, timings, settings) and exit.
+    #[arg(long)]
+    render: bool,
+
+    /// Ask the engine for preview frames and write them as JPEG into this
+    /// directory. Exercises the real GPU renderer over IPC.
+    #[arg(long, value_name = "DIR")]
+    preview_dir: Option<std::path::PathBuf>,
+
+    /// How many preview frames to request in `--preview-dir` mode.
+    #[arg(long, value_name = "N", default_value_t = 3)]
+    frames: u64,
+
+    /// Ask the engine to shut down and exit.
+    #[arg(long)]
+    shutdown: bool,
 }
 
 fn main() -> ExitCode {
@@ -94,20 +119,52 @@ fn run(cli: &Cli, endpoint: &str) -> Result<ExitCode, String> {
     })?;
 
     if cli.start {
-        let _ = request(transport.as_mut(), 1, "StartAudio");
+        let _ = request(transport.as_mut(), 1, "StartAudio", None);
     }
     if cli.stop {
-        let _ = request(transport.as_mut(), 2, "StopAudio");
+        let _ = request(transport.as_mut(), 2, "StopAudio", None);
+    }
+
+    let mut request_id = 10_u64;
+
+    if cli.shutdown {
+        let response = request(transport.as_mut(), request_id, "ShutdownEngine", None)?;
+        print_response(cli.json, &response);
+        return Ok(ExitCode::SUCCESS);
+    }
+
+    if cli.wallpapers {
+        let response = request(transport.as_mut(), request_id, "GetWallpapers", None)?;
+        print_response(cli.json, &response);
+        return Ok(ExitCode::SUCCESS);
+    }
+    if cli.analysis {
+        let response = request(transport.as_mut(), request_id, "GetAnalysis", None)?;
+        print_response(cli.json, &response);
+        return Ok(ExitCode::SUCCESS);
+    }
+    if cli.render {
+        let response = request(transport.as_mut(), request_id, "GetRenderTelemetry", None)?;
+        print_response(cli.json, &response);
+        return Ok(ExitCode::SUCCESS);
+    }
+    if let Some(directory) = &cli.preview_dir {
+        return write_previews(
+            transport.as_mut(),
+            directory,
+            cli.frames,
+            &mut request_id,
+            cli.json,
+        );
     }
 
     let limit = cli.count.unwrap_or(if cli.watch { u64::MAX } else { 1 });
     let interval = Duration::from_millis(cli.interval.max(10));
     let mut printed = 0_u64;
-    let mut request_id = 10_u64;
     let deadline = Instant::now() + Duration::from_secs(60 * 60 * 24);
 
     while printed < limit && Instant::now() < deadline {
-        let response = match request(transport.as_mut(), request_id, "GetAudioTelemetry") {
+        let response = match request(transport.as_mut(), request_id, "GetAudioTelemetry", None) {
             Ok(response) => {
                 request_id = request_id.wrapping_add(1).max(1);
                 response
@@ -135,10 +192,12 @@ fn request(
     transport: &mut dyn dd_ipc::Transport,
     request_id: u64,
     command_name: &str,
+    body: Option<Value>,
 ) -> Result<ResponseEnvelope, String> {
     let command = dd_ipc::Command::from_name(command_name)
         .map_err(|err| format!("unknown command {command_name}: {err}"))?;
-    let envelope = RequestEnvelope::new(request_id, command);
+    let mut envelope = RequestEnvelope::new(request_id, command);
+    envelope.payload = body;
     let payload =
         serde_json::to_vec(&envelope).map_err(|err| format!("could not encode request: {err}"))?;
 
@@ -157,6 +216,109 @@ fn request(
         return Err(format!("engine error {}: {}", error.code, error.message));
     }
     Ok(response)
+}
+
+/// Prints a response in the selected format.
+fn print_response(json: bool, response: &ResponseEnvelope) {
+    if json {
+        println!("{}", compact(response));
+    } else {
+        match &response.result {
+            Some(value) => println!(
+                "{}",
+                serde_json::to_string_pretty(value).unwrap_or_default()
+            ),
+            None => println!("(no result)"),
+        }
+    }
+}
+
+/// Requests preview frames and writes them next to a small report.
+///
+/// The frames come from the engine's real GPU renderer over IPC; the CLI never
+/// touches a GPU and never re-implements the shader.
+fn write_previews(
+    transport: &mut dyn dd_ipc::Transport,
+    directory: &std::path::Path,
+    frames: u64,
+    request_id: &mut u64,
+    json: bool,
+) -> Result<ExitCode, String> {
+    std::fs::create_dir_all(directory)
+        .map_err(|err| format!("could not create {}: {err}", directory.display()))?;
+
+    let frames = frames.clamp(1, 60);
+    let mut rows = Vec::new();
+    let mut previous_index: Option<u64> = None;
+    let mut new_frames = 0_u64;
+
+    for index_of_frame in 0..frames {
+        let response = request(
+            transport,
+            *request_id,
+            "GetPreviewFrame",
+            Some(serde_json::json!({ "quality": 82 })),
+        )?;
+        *request_id = request_id.wrapping_add(1).max(1);
+        let result = response.result.ok_or("the engine returned no frame")?;
+
+        let image = text(&result, "image").ok_or("the frame had no image data")?;
+        let encoded = image
+            .strip_prefix("data:image/jpeg;base64,")
+            .ok_or("the frame was not a base64 JPEG data URL")?;
+        let bytes = dd_ipc::base64::decode(encoded)
+            .map_err(|err| format!("the frame was not valid base64: {err}"))?;
+        if !bytes.starts_with(&[0xFF, 0xD8]) {
+            return Err("the engine returned bytes that are not a JPEG".to_owned());
+        }
+
+        let path = directory.join(format!("preview-{index_of_frame:02}.jpg"));
+        std::fs::write(&path, &bytes)
+            .map_err(|err| format!("could not write {}: {err}", path.display()))?;
+
+        let index = number(&result, "frameIndex").unwrap_or(0.0) as u64;
+        if previous_index != Some(index) {
+            new_frames += 1;
+        }
+        previous_index = Some(index);
+
+        rows.push(serde_json::json!({
+            "file": path.display().to_string(),
+            "width": number(&result, "width"),
+            "height": number(&result, "height"),
+            "jpegBytes": bytes.len(),
+            "jpegQuality": number(&result, "jpegQuality"),
+            "frameIndex": index,
+            "reused": result.get("reused").and_then(Value::as_bool).unwrap_or(false),
+            "ageMs": number(&result, "ageMs"),
+        }));
+
+        if index_of_frame + 1 < frames {
+            std::thread::sleep(Duration::from_millis(120));
+        }
+    }
+
+    let report = serde_json::json!({
+        "framesRequested": frames,
+        "distinctFrames": new_frames,
+        "frames": rows,
+    });
+    let report_path = directory.join("preview-report.json");
+    std::fs::write(
+        &report_path,
+        serde_json::to_vec_pretty(&report).map_err(|err| err.to_string())?,
+    )
+    .map_err(|err| format!("could not write {}: {err}", report_path.display()))?;
+
+    if json {
+        println!("{}", report);
+    } else {
+        println!(
+            "wrote {frames} frame(s) to {} ({new_frames} newly rendered)",
+            directory.display()
+        );
+    }
+    Ok(ExitCode::SUCCESS)
 }
 
 /// Renders the response as one JSON line.

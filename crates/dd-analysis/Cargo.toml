@@ -1,0 +1,24 @@
+[package]
+name = "dd-analysis"
+description = "DiscoDesk local wallpaper analysis: safe decode, deterministic visual maps, palette, and a versioned content-addressed cache."
+publish = false
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+thiserror = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+image = { version = "0.25.10", default-features = false, features = [
+    "jpeg",
+    "png",
+    "webp",
+] }
+sha2 = { workspace = true }

@@ -1,0 +1,463 @@
+/**
+ * Wallpaper, analysis, renderer and preview, as the Studio sees them.
+ *
+ * The component owns two polling rates, not one: preview frames need to keep up
+ * with a 60 fps renderer, while analysis and adapter data change far less often.
+ * Each loop has a single in-flight guard, so a slow engine can never build a queue.
+ *
+ * The preview image is a JPEG the **engine produced with its real wgpu renderer**.
+ * Nothing here re-implements the shader, and no CSS filter stands in for motion.
+ */
+import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  analyzeWallpaper,
+  fetchPreviewFrame,
+  fetchRenderTelemetry,
+  fetchWallpaperAnalysis,
+  fetchWallpapers,
+  saveRenderSettings,
+  selectWallpaper,
+} from './api';
+import {
+  cacheLabel,
+  defaultRenderSettings,
+  describeAnalysis,
+  describeControlError,
+  describePreview,
+  describeRender,
+  describeWallpapers,
+  FRAME_RATE_CHOICES,
+  type AnalysisView,
+  type PreviewView,
+  type RenderSettings,
+  type RenderView,
+  type WallpaperView,
+} from './wallpaper';
+
+/** How often analysis, renderer and discovery are refreshed. */
+const SLOW_POLL_MS = 1000;
+
+/** How often a preview frame is requested while motion is on. */
+const FAST_POLL_MS = 120;
+
+/** How often a preview frame is requested in static or reduced-motion mode. */
+const STATIC_POLL_MS = 750;
+
+/** How long to wait after the last control change before sending it. */
+const SETTINGS_DEBOUNCE_MS = 180;
+
+const initialWallpapers: WallpaperView = {
+  kind: 'unavailable',
+  label: 'Wallpaper source unavailable',
+  sources: [],
+  monitors: [],
+  hosting: false,
+};
+
+const initialAnalysis: AnalysisView = {
+  kind: 'idle',
+  label: 'No wallpaper selected',
+  palette: [],
+};
+
+const initialRender: RenderView = {
+  kind: 'idle',
+  softwareFallback: false,
+  gpuReady: false,
+  deviceLost: false,
+};
+
+const initialPreview: PreviewView = { kind: 'none' };
+
+function percent(value: number | undefined): string {
+  return value === undefined ? '—' : `${Math.round(value * 100)}%`;
+}
+
+export default function WallpaperPanel(): React.JSX.Element {
+  const [wallpapers, setWallpapers] = useState<WallpaperView>(initialWallpapers);
+  const [analysis, setAnalysis] = useState<AnalysisView>(initialAnalysis);
+  const [render, setRender] = useState<RenderView>(initialRender);
+  const [preview, setPreview] = useState<PreviewView>(initialPreview);
+  const [settings, setSettings] = useState<RenderSettings>(defaultRenderSettings);
+  const [controlError, setControlError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const slowInFlight = useRef(false);
+  const fastInFlight = useRef(false);
+  const firstSettings = useRef(true);
+  const settingsTimer = useRef<number | null>(null);
+  const latestSettings = useRef(settings);
+
+  // Slow loop: discovery, analysis and renderer telemetry.
+  const pollSlow = useCallback(async (cancelled: () => boolean) => {
+    if (slowInFlight.current) {
+      return;
+    }
+    slowInFlight.current = true;
+    try {
+      const [wallpaperRaw, analysisRaw, renderRaw] = await Promise.all([
+        fetchWallpapers(),
+        fetchWallpaperAnalysis(),
+        fetchRenderTelemetry(),
+      ]);
+      if (cancelled()) {
+        return;
+      }
+      setWallpapers(describeWallpapers(wallpaperRaw));
+      setAnalysis(describeAnalysis(analysisRaw));
+      setRender(describeRender(renderRaw));
+    } catch (error) {
+      if (!cancelled()) {
+        setControlError(describeControlError(error));
+      }
+    } finally {
+      slowInFlight.current = false;
+    }
+  }, []);
+
+  // Fast loop: one preview frame at a time, coalesced by the engine.
+  const pollPreview = useCallback(async (cancelled: () => boolean) => {
+    if (fastInFlight.current) {
+      return;
+    }
+    fastInFlight.current = true;
+    try {
+      const raw = await fetchPreviewFrame(82);
+      if (!cancelled()) {
+        setPreview(describePreview(raw));
+      }
+    } catch (error) {
+      if (!cancelled()) {
+        setPreview({ kind: 'none', detail: describeControlError(error) });
+      }
+    } finally {
+      fastInFlight.current = false;
+    }
+  }, []);
+
+  const interval =
+    settings.motionEnabled && !settings.reducedMotion ? FAST_POLL_MS : STATIC_POLL_MS;
+
+  useEffect(() => {
+    let isCancelled = false;
+    const cancelled = (): boolean => isCancelled;
+
+    void pollSlow(cancelled);
+    const slow = window.setInterval(() => {
+      void pollSlow(cancelled);
+    }, SLOW_POLL_MS);
+
+    void pollPreview(cancelled);
+    const fast = window.setInterval(() => {
+      void pollPreview(cancelled);
+    }, interval);
+
+    return () => {
+      isCancelled = true;
+      window.clearInterval(slow);
+      window.clearInterval(fast);
+    };
+  }, [pollSlow, pollPreview, interval]);
+
+  // Send settled control changes, not every intermediate slider value.
+  useEffect(() => {
+    latestSettings.current = settings;
+    if (firstSettings.current) {
+      firstSettings.current = false;
+      return;
+    }
+    if (settingsTimer.current !== null) {
+      window.clearTimeout(settingsTimer.current);
+    }
+    settingsTimer.current = window.setTimeout(() => {
+      settingsTimer.current = null;
+      void saveRenderSettings(latestSettings.current)
+        .then(() => setControlError(null))
+        .catch((error: unknown) => setControlError(describeControlError(error)));
+    }, SETTINGS_DEBOUNCE_MS);
+
+    return () => {
+      if (settingsTimer.current !== null) {
+        window.clearTimeout(settingsTimer.current);
+        settingsTimer.current = null;
+      }
+    };
+  }, [settings]);
+
+  const update = <K extends keyof RenderSettings>(key: K, value: RenderSettings[K]): void => {
+    setSettings((current) => ({ ...current, [key]: value }));
+  };
+
+  const runControl = async (action: () => Promise<unknown>): Promise<void> => {
+    setBusy(true);
+    try {
+      await action();
+      setControlError(null);
+      const [wallpaperRaw, analysisRaw] = await Promise.all([
+        fetchWallpapers(),
+        fetchWallpaperAnalysis(),
+      ]);
+      setWallpapers(describeWallpapers(wallpaperRaw));
+      setAnalysis(describeAnalysis(analysisRaw));
+    } catch (error) {
+      setControlError(describeControlError(error));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const selected = wallpapers.sources.find((source) => source.path === wallpapers.selectedPath);
+
+  return (
+    <section className="wallpaper" aria-label="Wallpaper preview and controls">
+      <div className="wallpaper__head">
+        <h2 className="wallpaper__title">Wallpaper</h2>
+        <span className="wallpaper__state">{analysis.label}</span>
+      </div>
+
+      {render.softwareFallback ? (
+        <p className="wallpaper__warning">
+          Software rendering is in use. Motion will be slower than on a graphics card.
+        </p>
+      ) : null}
+
+      <div className="preview">
+        {preview.kind === 'frame' && preview.src ? (
+          <img
+            className="preview__image"
+            src={preview.src}
+            width={preview.width}
+            height={preview.height}
+            alt="The desktop wallpaper, rendered by the DiscoDesk engine"
+          />
+        ) : (
+          <div className="preview__empty" role="status">
+            <p>{preview.detail ?? 'Waiting for the engine to render a frame.'}</p>
+          </div>
+        )}
+        <p className="preview__caption">
+          {preview.kind === 'frame'
+            ? `Engine renderer · frame ${preview.frameIndex ?? 0}${
+                preview.reused ? ' (reused)' : ''
+              } · ${preview.width ?? 0}×${preview.height ?? 0}`
+            : 'No frame yet'}
+        </p>
+      </div>
+
+      <dl className="details__list wallpaper__metrics">
+        <div className="details__row">
+          <dt>Source</dt>
+          <dd className="mono">
+            {selected ? selected.shortPath : wallpapers.selectedPath ? 'selected' : 'not selected'}
+          </dd>
+        </div>
+        <div className="details__row">
+          <dt>Image</dt>
+          <dd>
+            {analysis.dimensions ?? '—'}
+            {analysis.format ? ` · ${analysis.format.toUpperCase()}` : ''}
+          </dd>
+        </div>
+        <div className="details__row">
+          <dt>Cache</dt>
+          <dd>{cacheLabel(analysis.cache) ?? 'no result yet'}</dd>
+        </div>
+        <div className="details__row">
+          <dt>Analysis</dt>
+          <dd>
+            {analysis.confidence === undefined ? '—' : `${analysis.confidence}% confidence`}
+            {analysis.depthSource ? ` · depth: ${analysis.depthSource}` : ''}
+          </dd>
+        </div>
+        <div className="details__row">
+          <dt>Protection</dt>
+          <dd>
+            {percent(analysis.protectedFraction)} of pixels protected ·{' '}
+            {percent(analysis.particleSafeFraction)} particle-safe
+          </dd>
+        </div>
+        <div className="details__row">
+          <dt>Adapter</dt>
+          <dd>
+            {render.adapterName ?? 'not created yet'}
+            {render.backend ? ` · ${render.backend}` : ''}
+            {render.deviceLost ? ' · device lost' : ''}
+          </dd>
+        </div>
+        <div className="details__row">
+          <dt>Frame time</dt>
+          <dd>
+            {render.p50Ms === undefined ? '—' : `${render.p50Ms.toFixed(2)} ms p50`}
+            {render.p95Ms === undefined ? '' : ` · ${render.p95Ms.toFixed(2)} ms p95`}
+            {render.uploadMs === undefined ? '' : ` · upload ${render.uploadMs.toFixed(1)} ms`}
+          </dd>
+        </div>
+        <div className="details__row">
+          <dt>Audio reaction</dt>
+          <dd>
+            {render.audioSilent === undefined
+              ? 'unknown'
+              : render.audioSilent
+                ? 'silent'
+                : render.audioStale
+                  ? 'stale'
+                  : 'driving the scene'}
+          </dd>
+        </div>
+      </dl>
+
+      {analysis.palette.length > 0 ? (
+        <ul className="palette" aria-label="Dominant colours">
+          {analysis.palette.map((colour, index) => (
+            <li key={`${colour}-${index}`} className="palette__swatch" style={{ background: colour }}>
+              <span className="palette__value mono">{colour}</span>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+
+      {wallpapers.sources.length > 1 ? (
+        <label className="control">
+          <span className="control__label">Wallpaper source</span>
+          <select
+            className="control__select"
+            value={wallpapers.selectedPath ?? ''}
+            disabled={busy}
+            onChange={(event) => {
+              const path = event.target.value;
+              void runControl(() => selectWallpaper(path, null));
+            }}
+          >
+            {wallpapers.sources.map((source) => (
+              <option key={source.path} value={source.path}>
+                {source.shortPath} ({source.monitors.length} display
+                {source.monitors.length === 1 ? '' : 's'})
+              </option>
+            ))}
+          </select>
+        </label>
+      ) : null}
+
+      <div className="controls">
+        <label className="control control--toggle">
+          <input
+            type="checkbox"
+            checked={settings.motionEnabled}
+            onChange={(event) => update('motionEnabled', event.target.checked)}
+          />
+          <span>Motion</span>
+        </label>
+        <label className="control control--toggle">
+          <input
+            type="checkbox"
+            checked={settings.reducedMotion}
+            onChange={(event) => update('reducedMotion', event.target.checked)}
+          />
+          <span>Reduced motion</span>
+        </label>
+      </div>
+
+      <div className="sliders">
+        {(
+          [
+            ['intensity', 'Reaction', settings.intensity],
+            ['parallax', 'Parallax', settings.parallax],
+            ['breathing', 'Breathing', settings.breathing],
+            ['particles', 'Particles', settings.particles],
+          ] as const
+        ).map(([key, label, value]) => (
+          <label className="slider" key={key}>
+            <span className="slider__label">
+              {label}
+              <span className="slider__value mono">{value.toFixed(2)}</span>
+            </span>
+            <input
+              type="range"
+              min={0}
+              max={1}
+              step={0.05}
+              value={value}
+              disabled={!settings.motionEnabled}
+              onChange={(event) => update(key, Number(event.target.value))}
+            />
+          </label>
+        ))}
+      </div>
+
+      <div className="controls">
+        <label className="control">
+          <span className="control__label">Frame rate</span>
+          <select
+            className="control__select"
+            value={settings.frameRateLimit}
+            onChange={(event) => update('frameRateLimit', Number(event.target.value))}
+          >
+            {FRAME_RATE_CHOICES.map((rate) => (
+              <option key={rate} value={rate}>
+                {rate} fps
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="control">
+          <span className="control__label">Preview quality</span>
+          <select
+            className="control__select"
+            value={settings.quality}
+            onChange={(event) =>
+              update('quality', event.target.value as RenderSettings['quality'])
+            }
+          >
+            <option value="low">Low</option>
+            <option value="balanced">Balanced</option>
+            <option value="high">High</option>
+          </select>
+        </label>
+      </div>
+
+      <div className="controls">
+        <button
+          type="button"
+          className="button"
+          disabled={busy || wallpapers.kind !== 'ready'}
+          onClick={() => void runControl(() => analyzeWallpaper())}
+        >
+          Re-analyse
+        </button>
+        <button
+          type="button"
+          className="button button--quiet"
+          disabled={busy}
+          onClick={() => setSettings(defaultRenderSettings)}
+        >
+          Restore defaults
+        </button>
+      </div>
+
+      {analysis.detail && analysis.kind === 'failed' ? (
+        <p className="wallpaper__error" role="alert">
+          {analysis.detail}
+        </p>
+      ) : null}
+
+      {controlError ? (
+        <p className="wallpaper__error" role="alert">
+          {controlError}
+        </p>
+      ) : null}
+
+      {wallpapers.kind === 'empty' ? (
+        <p className="wallpaper__hint">
+          Set an image as your desktop background to see it here. The Studio never changes it.
+        </p>
+      ) : null}
+
+      {!wallpapers.hosting ? (
+        <p className="wallpaper__hint">
+          This preview is the engine&apos;s renderer output. Replacing the Windows desktop itself is
+          the next milestone; the wallpaper you see behind your windows is untouched.
+        </p>
+      ) : null}
+    </section>
+  );
+}

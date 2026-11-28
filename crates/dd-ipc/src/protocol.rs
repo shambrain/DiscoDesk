@@ -90,6 +90,21 @@ pub enum Command {
     StartAudio,
     /// Stop audio capture (Gate 1). Idempotent.
     StopAudio,
+    /// Ask what wallpaper each monitor is showing and which source is selected
+    /// (Gate 2). Read-only.
+    GetWallpapers,
+    /// Select the wallpaper source to load and render (Gate 2).
+    SelectWallpaper,
+    /// Re-run analysis, ignoring the cache (Gate 2).
+    AnalyzeWallpaper,
+    /// Ask for the analysis result metadata and cache status (Gate 2).
+    GetAnalysis,
+    /// Change the renderer's motion and quality settings (Gate 2).
+    SetRenderSettings,
+    /// Ask for renderer state, adapter and frame timings (Gate 2).
+    GetRenderTelemetry,
+    /// Ask for one preview frame rendered by the engine's GPU renderer (Gate 2).
+    GetPreviewFrame,
     /// Ask the engine to shut down.
     ShutdownEngine,
 }
@@ -119,6 +134,13 @@ impl Command {
             Self::GetAudioTelemetry => "GetAudioTelemetry",
             Self::StartAudio => "StartAudio",
             Self::StopAudio => "StopAudio",
+            Self::GetWallpapers => "GetWallpapers",
+            Self::SelectWallpaper => "SelectWallpaper",
+            Self::AnalyzeWallpaper => "AnalyzeWallpaper",
+            Self::GetAnalysis => "GetAnalysis",
+            Self::SetRenderSettings => "SetRenderSettings",
+            Self::GetRenderTelemetry => "GetRenderTelemetry",
+            Self::GetPreviewFrame => "GetPreviewFrame",
             Self::ShutdownEngine => "ShutdownEngine",
         }
     }
@@ -146,6 +168,13 @@ impl Command {
             "GetAudioTelemetry" => Ok(Self::GetAudioTelemetry),
             "StartAudio" => Ok(Self::StartAudio),
             "StopAudio" => Ok(Self::StopAudio),
+            "GetWallpapers" => Ok(Self::GetWallpapers),
+            "SelectWallpaper" => Ok(Self::SelectWallpaper),
+            "AnalyzeWallpaper" => Ok(Self::AnalyzeWallpaper),
+            "GetAnalysis" => Ok(Self::GetAnalysis),
+            "SetRenderSettings" => Ok(Self::SetRenderSettings),
+            "GetRenderTelemetry" => Ok(Self::GetRenderTelemetry),
+            "GetPreviewFrame" => Ok(Self::GetPreviewFrame),
             "ShutdownEngine" => Ok(Self::ShutdownEngine),
             other => Err(IpcError::UnknownCommand(other.to_owned())),
         }
@@ -172,6 +201,13 @@ impl Command {
             Self::GetAudioTelemetry,
             Self::StartAudio,
             Self::StopAudio,
+            Self::GetWallpapers,
+            Self::SelectWallpaper,
+            Self::AnalyzeWallpaper,
+            Self::GetAnalysis,
+            Self::SetRenderSettings,
+            Self::GetRenderTelemetry,
+            Self::GetPreviewFrame,
             Self::ShutdownEngine,
         ]
     }
@@ -409,6 +445,138 @@ impl SetPerformancePolicyPayload {
     }
 }
 
+/// The quality level a preview is rendered at.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub enum RenderQuality {
+    /// Small and cheap.
+    Low,
+    /// The default.
+    Balanced,
+    /// Full-size preview for a visual review.
+    High,
+}
+
+/// The payload of the `SelectWallpaper` command.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SelectWallpaperPayload {
+    /// The wallpaper path exactly as discovery reported it.
+    pub source: String,
+    /// The monitor whose selection this is. When absent, the source is selected
+    /// for every monitor that shows it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub monitor_id: Option<String>,
+}
+
+impl SelectWallpaperPayload {
+    /// Validates the payload.
+    pub fn validate(&self) -> Result<(), IpcError> {
+        validate_path(&self.source, "source")?;
+        if let Some(monitor) = &self.monitor_id {
+            validate_identifier(monitor, "monitor_id")?;
+        }
+        // A relative path is meaningless to the engine and is refused rather than
+        // resolved against whatever the engine's working directory happens to be.
+        let path = std::path::Path::new(&self.source);
+        if !path.is_absolute() {
+            return Err(IpcError::InvalidArgument(
+                "source must be an absolute path".to_owned(),
+            ));
+        }
+        if path.extension().is_none() {
+            return Err(IpcError::InvalidArgument(
+                "source must name a file with an extension".to_owned(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// The payload of the `SetRenderSettings` command.
+///
+/// The wire shape mirrors `dd_renderer::RenderSettings`; the engine converts it.
+/// Every value is checked here as well as in the renderer, because the protocol is
+/// the boundary where hostile input arrives.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SetRenderSettingsPayload {
+    /// Master motion switch.
+    pub motion_enabled: bool,
+    /// Remove parallax, breathing and particles.
+    pub reduced_motion: bool,
+    /// Audio reaction, `0..=1`.
+    pub intensity: f32,
+    /// Parallax amount, `0..=1`.
+    pub parallax: f32,
+    /// Breathing amount, `0..=1`.
+    pub breathing: f32,
+    /// Particle amount, `0..=1`.
+    pub particles: f32,
+    /// Preview frame-rate limit: 15, 24, 30 or 60.
+    pub frame_rate_limit: u32,
+    /// Preview quality.
+    pub quality: RenderQuality,
+}
+
+impl SetRenderSettingsPayload {
+    /// The frame-rate values a client may request.
+    pub const FRAME_RATES: [u32; 4] = [15, 24, 30, 60];
+
+    /// Validates the payload.
+    pub fn validate(&self) -> Result<(), IpcError> {
+        for (name, value) in [
+            ("intensity", self.intensity),
+            ("parallax", self.parallax),
+            ("breathing", self.breathing),
+            ("particles", self.particles),
+        ] {
+            if !value.is_finite() {
+                return Err(IpcError::InvalidArgument(format!(
+                    "{name} must be a finite number"
+                )));
+            }
+            if !(0.0..=1.0).contains(&value) {
+                return Err(IpcError::InvalidArgument(format!(
+                    "{name} must be within 0..=1, got {value}"
+                )));
+            }
+        }
+        if !Self::FRAME_RATES.contains(&self.frame_rate_limit) {
+            return Err(IpcError::InvalidArgument(format!(
+                "frame_rate_limit must be one of {:?}, got {}",
+                Self::FRAME_RATES,
+                self.frame_rate_limit
+            )));
+        }
+        Ok(())
+    }
+}
+
+/// The payload of the `GetPreviewFrame` command.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GetPreviewFramePayload {
+    /// JPEG quality, `1..=95`. Absent uses the engine default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quality: Option<u8>,
+}
+
+impl GetPreviewFramePayload {
+    /// Validates the payload.
+    pub fn validate(&self) -> Result<(), IpcError> {
+        if let Some(quality) = self.quality
+            && !(1..=95).contains(&quality)
+        {
+            return Err(IpcError::InvalidArgument(format!(
+                "quality must be within 1..=95, got {quality}"
+            )));
+        }
+        Ok(())
+    }
+}
+
 /// The error body carried by a failure response.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ErrorPayload {
@@ -531,6 +699,21 @@ impl RequestEnvelope {
                 let payload = self.typed_payload::<SetPerformancePolicyPayload>(command)?;
                 payload.validate()?;
             }
+            Command::SelectWallpaper => {
+                let payload = self.typed_payload::<SelectWallpaperPayload>(command)?;
+                payload.validate()?;
+            }
+            Command::SetRenderSettings => {
+                let payload = self.typed_payload::<SetRenderSettingsPayload>(command)?;
+                payload.validate()?;
+            }
+            Command::GetPreviewFrame => {
+                // The payload is optional: omitting it uses the engine default.
+                if self.payload.is_some() {
+                    let payload = self.typed_payload::<GetPreviewFramePayload>(command)?;
+                    payload.validate()?;
+                }
+            }
             Command::GetEngineStatus
             | Command::GetPlatformCapabilities
             | Command::GetAudioSources
@@ -541,6 +724,10 @@ impl RequestEnvelope {
             | Command::GetAudioTelemetry
             | Command::StartAudio
             | Command::StopAudio
+            | Command::GetWallpapers
+            | Command::AnalyzeWallpaper
+            | Command::GetAnalysis
+            | Command::GetRenderTelemetry
             | Command::ShutdownEngine => {
                 if self.payload.is_some() {
                     return Err(IpcError::InvalidArgument(format!(
@@ -913,6 +1100,155 @@ mod tests {
         assert!(FrameRateCap::from_u8(120).is_err());
     }
 
+    #[test]
+    fn a_wallpaper_selection_requires_an_absolute_path() {
+        let mut envelope = RequestEnvelope::new(3, Command::SelectWallpaper);
+        envelope.payload = Some(json!({ "source": "C:\\pics\\a.jpg" }));
+        assert!(envelope.validate().is_ok());
+
+        envelope.payload = Some(json!({ "source": "a.jpg" }));
+        assert!(matches!(
+            envelope.validate(),
+            Err(IpcError::InvalidArgument(_))
+        ));
+
+        envelope.payload = Some(json!({ "source": "C:\\pics\\a" }));
+        assert!(matches!(
+            envelope.validate(),
+            Err(IpcError::InvalidArgument(_))
+        ));
+    }
+
+    #[test]
+    fn a_wallpaper_selection_rejects_unknown_fields() {
+        let mut envelope = RequestEnvelope::new(4, Command::SelectWallpaper);
+        envelope.payload = Some(json!({ "source": "C:\\a.jpg", "run": "calc.exe" }));
+        assert!(matches!(
+            envelope.validate(),
+            Err(IpcError::MalformedPayload(_))
+        ));
+    }
+
+    #[test]
+    fn render_settings_are_validated_at_the_protocol_boundary() {
+        let payload = json!({
+            "motionEnabled": true,
+            "reducedMotion": false,
+            "intensity": 0.4,
+            "parallax": 0.3,
+            "breathing": 0.2,
+            "particles": 0.1,
+            "frameRateLimit": 60,
+            "quality": "balanced"
+        });
+        let mut envelope = RequestEnvelope::new(5, Command::SetRenderSettings);
+        envelope.payload = Some(payload.clone());
+        assert!(envelope.validate().is_ok());
+
+        // In-range numbers but outside the protocol contract: refused by the
+        // values check, not by the decoder.
+        for (field, value) in [
+            ("intensity", json!(1.5)),
+            ("parallax", json!(-0.1)),
+            ("breathing", json!(2.0)),
+            ("particles", json!(40.0)),
+        ] {
+            let mut bad = payload.clone();
+            bad[field] = value;
+            envelope.payload = Some(bad);
+            assert!(
+                matches!(envelope.validate(), Err(IpcError::InvalidArgument(_))),
+                "{field} should have been refused as out of range"
+            );
+        }
+
+        // A missing or wrongly-typed field is a malformed payload.
+        let mut bad = payload.clone();
+        bad["particles"] = json!("lots");
+        envelope.payload = Some(bad);
+        assert!(matches!(
+            envelope.validate(),
+            Err(IpcError::MalformedPayload(_))
+        ));
+
+        let mut bad = payload.clone();
+        bad["frameRateLimit"] = json!(137);
+        envelope.payload = Some(bad);
+        assert!(matches!(
+            envelope.validate(),
+            Err(IpcError::InvalidArgument(_))
+        ));
+
+        let mut bad = payload;
+        bad["quality"] = json!("ultra");
+        envelope.payload = Some(bad);
+        assert!(matches!(
+            envelope.validate(),
+            Err(IpcError::MalformedPayload(_))
+        ));
+    }
+
+    #[test]
+    fn render_settings_reject_non_finite_numbers() {
+        // JSON has no NaN literal, and `serde_json` refuses an out-of-range float
+        // at parse time, so a client cannot deliver one through the envelope. The
+        // finite check in `validate` guards the same property for any caller that
+        // builds the payload in process.
+        assert!(serde_json::from_str::<f32>("1e400").is_err());
+
+        let payload = SetRenderSettingsPayload {
+            motion_enabled: true,
+            reduced_motion: false,
+            intensity: f32::NAN,
+            parallax: 0.3,
+            breathing: 0.2,
+            particles: 0.1,
+            frame_rate_limit: 30,
+            quality: RenderQuality::Low,
+        };
+        assert!(matches!(
+            payload.validate(),
+            Err(IpcError::InvalidArgument(_))
+        ));
+    }
+
+    #[test]
+    fn a_preview_frame_quality_is_bounded() {
+        let mut envelope = RequestEnvelope::new(7, Command::GetPreviewFrame);
+        assert!(envelope.validate().is_ok(), "payload is optional");
+
+        envelope.payload = Some(json!({ "quality": 80 }));
+        assert!(envelope.validate().is_ok());
+
+        envelope.payload = Some(json!({ "quality": 0 }));
+        assert!(matches!(
+            envelope.validate(),
+            Err(IpcError::InvalidArgument(_))
+        ));
+
+        envelope.payload = Some(json!({ "quality": 100 }));
+        assert!(matches!(
+            envelope.validate(),
+            Err(IpcError::InvalidArgument(_))
+        ));
+    }
+
+    #[test]
+    fn the_payloadless_gate_2_commands_reject_a_payload() {
+        for command in [
+            Command::GetWallpapers,
+            Command::AnalyzeWallpaper,
+            Command::GetAnalysis,
+            Command::GetRenderTelemetry,
+        ] {
+            let mut envelope = RequestEnvelope::new(8, command);
+            envelope.payload = Some(json!({ "anything": true }));
+            assert!(
+                matches!(envelope.validate(), Err(IpcError::InvalidArgument(_))),
+                "{command} accepted a payload"
+            );
+        }
+    }
     #[test]
     fn response_envelopes_report_success_and_failure() {
         let ok = ResponseEnvelope::ok(7, Some(json!({"state": "Stopped"})));

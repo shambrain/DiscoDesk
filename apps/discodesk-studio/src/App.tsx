@@ -15,6 +15,7 @@ import {
   type AudioViewModel,
   type ViewModel,
 } from './connection';
+import WallpaperPanel from './WallpaperPanel';
 
 /** How often the Studio asks the engine for status and audio. */
 const POLL_INTERVAL_MS = 1000;
@@ -124,6 +125,8 @@ export default function App(): React.JSX.Element {
         <p className="status__explanation">{view.explanation}</p>
         {view.detail ? <p className="status__detail">{view.detail}</p> : null}
       </section>
+
+      <WallpaperPanel />
 
       <section className="audio" data-kind={audio.kind} aria-label="Audio capture">
         <div className="audio__head">
@@ -240,8 +243,9 @@ export default function App(): React.JSX.Element {
 
       <footer className="studio__footer">
         <p>
-          This window never captures audio, never renders the wallpaper and never stops the
-          engine.
+          This window never captures audio and never renders the wallpaper itself: it shows frames
+          the engine produced. Closing it does not stop the engine, and it never changes your
+          desktop background.
         </p>
       </footer>
     </main>

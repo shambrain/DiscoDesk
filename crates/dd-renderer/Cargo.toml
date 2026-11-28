@@ -1,0 +1,25 @@
+[package]
+name = "dd-renderer"
+description = "DiscoDesk offscreen wgpu renderer: cover-cropped wallpaper, protected parallax, restrained audio response."
+publish = false
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+bytemuck = { workspace = true }
+dd-analysis = { workspace = true }
+image = { workspace = true }
+pollster = { workspace = true }
+serde = { workspace = true }
+thiserror = { workspace = true }
+wgpu = { workspace = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }

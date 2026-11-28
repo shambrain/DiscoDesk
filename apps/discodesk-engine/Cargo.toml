@@ -20,7 +20,13 @@ workspace = true
 clap = { workspace = true }
 tracing = { workspace = true }
 serde_json = { workspace = true }
+dd-analysis = { workspace = true }
 dd-audio = { workspace = true }
 dd-core = { workspace = true }
 dd-diagnostics = { workspace = true }
 dd-ipc = { workspace = true }
+dd-platform = { workspace = true }
+dd-renderer = { workspace = true }
+
+[dev-dependencies]
+image = { workspace = true }
