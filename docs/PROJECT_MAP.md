@@ -10,6 +10,8 @@ Use this map to navigate without loading the entire architecture and research co
 - docs/ADR/ - accepted architecture decisions with rationale and verification.
 - docs/LICENSING_DECISION.md - licence options and obligations; awaiting an owner decision.
 - docs/AUDIO_PIPELINE.md - Gate 1 signal path, maths, real-time rules and measurements.
+- docs/IMAGE_PIPELINE.md - Gate 2 discovery, ingestion, analysis maps, cache format and what a cache hit really saves.
+- docs/RENDERING.md - Gate 2 renderer terms, motion budget, audio mapping, frame pacing, measurements and troubleshooting.
 - docs/PLATFORM_SUPPORT.md - measured host baseline and per-platform capability status.
 
 ## Crate map (Gate 0)
@@ -21,11 +23,14 @@ Use this map to navigate without loading the entire architecture and research co
 | `crates/dd-diagnostics` | Privacy-preserving structured events, path redaction, rotating log | Implemented, tested |
 | `crates/dd-dsp` | Deterministic FFT, six bands, flux, onsets, envelopes | Implemented, tested |
 | `crates/dd-audio` | WASAPI system loopback, ring, capture stats, recovery | Implemented, tested |
-| `apps/discodesk-engine` | Background engine binary: IPC server, audio ownership, CLI | Implemented, tested |
+| `crates/dd-platform` | Read-only desktop wallpaper discovery, host capability reporting | Implemented, tested |
+| `crates/dd-analysis` | Guarded decode, deterministic visual maps, versioned analysis cache | Implemented, tested |
+| `crates/dd-renderer` | Offscreen wgpu renderer, WGSL shader, motion budget, audio mapping, JPEG preview | Implemented, tested |
+| `apps/discodesk-engine` | Background engine binary: IPC server, audio ownership, wallpaper pipeline, renderer | Implemented, tested |
 | `apps/discodesk-telemetry` | Telemetry CLI over IPC | Implemented, tested |
-| `apps/discodesk-studio/src-tauri` | Tauri v2 shell, `EngineClient`, three IPC commands, `--probe` mode | Implemented, tested |
-| `apps/discodesk-studio/src` | React 19 + TypeScript control UI (connection states only) | Implemented, tested |
-| `dd-audio`, `dd-dsp`, `dd-analysis`, `dd-renderer`, `dd-package`, `dd-steam` | Deferred to their gates | **Must not exist** (enforced by `scripts/check.ps1`) |
+| `apps/discodesk-studio/src-tauri` | Tauri v2 shell, `EngineClient`, eleven IPC commands, `--probe` mode | Implemented, tested |
+| `apps/discodesk-studio/src` | React 19 + TypeScript control UI: status, audio panel, wallpaper preview and controls | Implemented, tested |
+| `dd-package`, `dd-steam`, `dd-desktop-automation` | Deferred to their gates | **Must not exist** (enforced by `scripts/check.ps1`) |
 
 ## Task-to-section map
 

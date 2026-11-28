@@ -1,9 +1,10 @@
 # DiscoDesk implementation state
 
 **Last updated:** 2026-11-28
-**Status:** Gate 0 **met**. Gate 1 (audio capture + deterministic DSP + telemetry) is
-**implemented and measured on real hardware**; see §8. Gate 2 (GPU renderer) has not
-started.
+**Status:** Gate 0 **met**. Gate 1 (audio capture + deterministic DSP + telemetry) and
+Gate 2 (wallpaper discovery, analysis + cache, wgpu renderer, Studio preview) are
+**implemented and measured on real hardware**; see §8 and §9. The Windows desktop host
+remains Gate 3 and is not implemented.
 
 Every number below was produced by running the command in §3. Nothing is inferred from
 the fact that a crate compiles.
@@ -48,8 +49,10 @@ the fact that a crate compiles.
 - [x] DSP implemented and validated (six zones, flux, onsets, envelopes). Gate 1.
 - [x] Telemetry CLI reading live state from the engine over IPC. Gate 1.
 - [x] Studio audio panel showing real capture and DSP state. Gate 1.
-- [ ] wgpu preview renderer implemented. Gate 2.
-- [ ] Image analysis and cache implemented. Gate 5.
+- [x] wgpu preview renderer implemented and measured. Gate 2.
+- [x] Image analysis and cache implemented. Gate 2.
+- [x] Windows wallpaper discovery (read-only) implemented. Gate 2.
+- [x] Studio wallpaper panel with engine-rendered preview and working controls. Gate 2.
 - [ ] Windows desktop wallpaper host implemented and tested. Gate 3.
 - [ ] macOS native adapters implemented and tested. Gate 7.
 - [ ] Linux desktop adapters implemented and tested. Gate 8.
@@ -472,3 +475,109 @@ reproducible from a clean clone, not only from an incrementally built tree.
 | Deterministic and hardware tests pass | **Met** — 220 tests, 4 hardware tests run deliberately |
 | Full CI green | **Met** — run [46142411477](https://github.com/shambrain/DiscoDesk/actions/runs/46142411477), all five jobs, `0 skipped assertion(s)` |
 | CodeQL green | **Met** — run [46142411476](https://github.com/shambrain/DiscoDesk/actions/runs/46142411476) |
+---
+
+## 9. Gate 2 — wallpaper analysis, GPU renderer and Studio preview
+
+**Status: implemented and measured on this machine.** Signal path and maths:
+`docs/IMAGE_PIPELINE.md`, `docs/RENDERING.md`. Decisions: `docs/ADR/0014`.
+
+### 9.1 What exists
+
+| Path | Contents | Tests |
+|---|---|---|
+| `crates/dd-platform` | read-only `IDesktopWallpaper` discovery (MTA, per-monitor, slideshow, solid colour, detached monitors), host capability reporting | 10 |
+| `crates/dd-analysis` | guarded decode (80 MP budget from the header), box downsample, seven deterministic planes, palette, versioned content-addressed cache (atomic writes, checksum, 256 MiB LRU) | 55 |
+| `crates/dd-renderer` | `wgpu` offscreen renderer, WGSL shader, motion budget, audio mapping, JPEG preview encoding | 37 + 1 ignored GPU test |
+| `discodesk-engine` | discovery → analysis thread → upload → on-demand render; seven new commands | 11 |
+| `discodesk-telemetry` | `--wallpapers/--analysis/--render/--preview-dir/--shutdown` | 2 |
+| Studio | wallpaper panel: engine-rendered preview, source selection, re-analyse, motion/reduced-motion, four sliders, fps and quality, cache/confidence/adapter/frame timing | 55 frontend |
+
+`scripts/gate2-diagnostic.ps1` runs the whole path against the live desktop and writes
+`report.json` plus preview JPEGs outside the repository.
+
+### 9.2 The real wallpaper on this machine
+
+| Field | Value |
+|---|---|
+| Discovery | `IDesktopWallpaper`: 2 monitor ids, 1 attached, slideshow state `enabled` |
+| Source | `…/MillionDollarBills/wallhaven-lywpjl.jpg` (redacted to two segments in the UI) |
+| SHA-256 | `132191b1ac9e4f560301269eb781d89ffe36b9c015f82685db528cb0814f1cd6` |
+| Decoded | **4124 × 2626**, JPEG, 7,061,949 bytes, orientation 1 |
+| Analysis | pipeline v3, maps 320×204, confidence **61**, depth `heuristic` (45) |
+| Protection | **20.5 %** protected, **44.4 %** particle-safe |
+| Cache | first load **miss**, next process start **hit** (`loadMs` 1092) |
+| Preview | 1280×814 JPEG ~410 KiB, frames advancing |
+
+Cache, analysis and preview were verified through the real IPC path with the real
+engine; the preview was rendered by the real adapter.
+
+### 9.3 Renderer, measured
+
+Windows 10 19045, **AMD Radeon RX 6700 XT**, DX12, driver 32.0.21045.29003,
+hardware adapter (`softwareFallback: false`).
+
+| Metric | Value |
+|---|---|
+| p50 frame (submit + readback) | **3.37 ms** at 1280×814 |
+| p95 frame | 19.6 ms (first frame, pipeline creation) |
+| Upload | 2.4 ms for a 43.3 MB texture |
+| Preview encode | JPEG q82, ~410 KiB |
+| Audio DSP during the same session | p50 19–32 µs, one **15.6 ms** startup outlier, 0 dropped of 83,439 packets |
+
+The audio outlier is recorded, not smoothed over: it is the first hop after process
+start, well inside the 23 ms hop budget but 500× the steady state.
+
+### 9.4 Defects found by running it
+
+1. **The release Studio served no UI at all.** `cargo build --release` did not enable
+   Tauri's embedded-asset feature, so the webview navigated to the Vite dev URL and
+   showed "can't reach this page". Every previous Studio smoke test only asserted that
+   a window existed, so this had been invisible since Gate 0. Fixed by making
+   `custom-protocol` a default feature; verified by capturing the running window.
+2. **Subject protection was effectively zero.** The absolute `edge/255` threshold
+   protected 0.003 % of a soft-edged wallpaper. Detail is now measured against the
+   image's own 90th-percentile edge magnitude with a floor and a knee: 20.5 % on the
+   same image, with tests pinning both a checkerboard (protected) and a gradient
+   (not).
+3. **The Gate 2 invoke handler list was incomplete** in one edit; eight commands were
+   compiled but not registered. Found by checking the window rather than the build.
+
+### 9.5 Deliberately not claimed
+
+- **Windows desktop hosting.** The desktop wallpaper is not replaced. Preview frames
+  are engine output shown in the Studio, and `wallpaperHosting` is `false`.
+- **A depth model.** None is bundled, downloaded or referenced. Depth is the labelled
+  heuristic and confidence is capped at 65.
+- **Cache speed.** A hit skips map building (~13 ms) but not the JPEG decode or the
+  texture upload; `loadMs` is 1092 on this 4124×2626 image. Reported as measured.
+- **Multi-monitor and slideshow behaviour on hardware.** The provider handles both and
+  unit tests cover the shapes, but this machine exposes one attached display and a
+  static image, so a real per-monitor difference and a real slideshow advance were
+  not exercised.
+- **Device-loss recovery.** Implemented (drop, reload, re-upload, report) but not
+  induced on hardware; there is no supported way to force a TDR from a test.
+- **Any performance claim on other GPUs, resolutions or drivers.**
+
+### 9.6 Gate 2 acceptance
+
+| Criterion | Status |
+|---|---|
+| Gate 0 and Gate 1 behaviour intact | **Met** — their tests still pass; audio untouched except a read-only input mapping |
+| Windows discovers the displayed wallpaper | **Met** — real discovery, hash matched the file |
+| Multi-monitor and slideshow handled | **Implemented, AUTOMATED-TESTED only** (one attached display here) |
+| Real wallpaper through the production ingestion pipeline | **Met** |
+| Local analysis produces validated output or a labelled fallback | **Met** — heuristic, labelled, confidence capped |
+| Cache works across repeated loads | **Met** — miss then hit across processes |
+| Real wgpu renderer displays the wallpaper | **Met** — HARDWARE-TESTED |
+| Renderer integrated with Studio | **Met** — VISUALLY-VERIFIED from a captured window |
+| Controls change real renderer settings | **Met** — quality change altered the frame from 1280×814 to 1920×1222 |
+| Six-band audio drives visual behaviour | **Met** — same mapping the DSP feeds; silence/stale/onset tested |
+| Silence, transients, source loss behave | **Met** — 16 mapping tests; live silence and decay observed |
+| Reduced motion and conservative defaults | **Met** — reduced motion zeroes displacement; defaults are 0.45/0.35/0.30/0.25 |
+| Real current-wallpaper preview tested here | **Met** — `scripts/gate2-diagnostic.ps1`, all checks passed |
+| Adapter and performance recorded | **Met** — §9.3 |
+| Automated tests and CI pass | **Pending this commit's CI run** |
+| Visual Studio build/debug integration intact | **Met for build; debugger session still awaits a human** |
+| Documentation and execution-state updated | **Met** |
+| No wallpaper, private data or diagnostics committed | **Met** — diagnostics under `%TEMP%`, wallpaper untouched |

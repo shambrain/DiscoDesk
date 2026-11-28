@@ -126,3 +126,41 @@ Record all of the following in `docs/IMPLEMENTATION_STATE.md` §3 (or attach to 
 - The engine is a separate process. To debug *both*, start the engine outside Visual Studio
   and attach a second debugger instance, or run a second VS instance with the
   **DiscoDesk Engine (Debug)** profile. Do not expect one launch profile to own both.
+
+---
+
+## Gate 2 additions
+
+The Studio now asks the engine for wallpaper, analysis, renderer and preview data, so a
+breakpoint on `engine_client::EngineClient::preview_frame` shows the full renderer path in
+one frame: request → engine → `RenderService::preview` → wgpu → JPEG → response.
+
+### The embedded-asset feature matters for release builds
+
+`cargo build --release -p discodesk-studio` only produces a working Studio because
+`apps/discodesk-studio/src-tauri/Cargo.toml` enables `custom-protocol` by default. Without
+that feature a release build navigates to the Vite dev URL, which is not running, and the
+window shows the WebView2 "can't reach this page" error while the process itself looks
+healthy. That failure mode is invisible to a test that only checks for a window handle, so
+verify the UI, not just the process:
+
+```powershell
+target\release\discodesk-studio.exe
+# The window must show the Studio, not a browser error page.
+```
+
+`tauri dev` still uses the dev server because the dev cfg takes precedence, so the feature
+does not disturb the edit-and-reload loop.
+
+### Debugging the renderer
+
+The renderer lives in the engine, not the Studio. To step through `dd-renderer`, attach to
+`discodesk-engine.exe` (or launch the **DiscoDesk Engine (Debug)** profile), set a
+breakpoint in `Renderer::render`, then request a frame from the Studio or run:
+
+```powershell
+target\debug\discodesk-telemetry.exe --preview-dir $env:TEMP\dd-preview --frames 1
+```
+
+The engine creates its GPU device lazily on the first preview request, so a breakpoint in
+`Renderer::new` is hit at that point, not at engine startup.

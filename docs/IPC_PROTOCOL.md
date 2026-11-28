@@ -200,22 +200,29 @@ under its own permissions.
 
 Names are part of the protocol and must not change within a version.
 
-| Command | Payload | Gate 0 behaviour |
+| Command | Payload | Behaviour |
 |---|---|---|
 | `GetEngineStatus` | — | **Implemented**: state, engine version, protocol version, uptime, surface count |
-| `GetPlatformCapabilities` | — | **Implemented**: returns `probed: false` and `unknown` for every capability |
+| `GetPlatformCapabilities` | — | **Implemented**: reports what exists; `wallpaperHosting: false` until Gate 3 |
 | `GetDiagnosticsSnapshot` | — | **Implemented**: returns an empty event list plus an explanation |
 | `GetAudioTelemetry` | — | **Implemented (Gate 1)**: capture and DSP snapshot, see §6.2 |
 | `StartAudio` | — | **Implemented (Gate 1)**: starts capture; idempotent |
 | `StopAudio` | — | **Implemented (Gate 1)**: stops capture; idempotent |
+| `GetWallpapers` | — | **Implemented (Gate 2)**: discovery snapshot, sources and selection, see §6.3 |
+| `SelectWallpaper` | `{source, monitorId?}` | **Implemented (Gate 2)**: loads and analyses; returns the analysis |
+| `AnalyzeWallpaper` | — | **Implemented (Gate 2)**: re-analyses, ignoring the cache |
+| `GetAnalysis` | — | **Implemented (Gate 2)**: analysis metadata and cache status |
+| `SetRenderSettings` | see §6.3 | **Implemented (Gate 2)**: all values finite and `0..=1`; fps one of 15/24/30/60 |
+| `GetRenderTelemetry` | — | **Implemented (Gate 2)**: adapter, timings, motion budget, audio state |
+| `GetPreviewFrame` | `{quality?}` | **Implemented (Gate 2)**: one engine-rendered JPEG, see §6.3 |
 | `ShutdownEngine` | — | **Implemented**: replies, then stops the listener and exits `0` |
 | `GetAudioSources` | — | Refused: Gate 6 (per-application capture) |
 | `SetAudioSource` | `{mode, source_id?}` | Refused: Gate 6 |
 | `Pause` / `Resume` / `TogglePause` | — | Refused: Gate 1 (lifecycle beyond idle) |
-| `SetEffectSettings` | `{effect, enabled, intensity}` | Refused: Gate 2 / Gate 4 |
+| `SetEffectSettings` | `{effect, enabled, intensity}` | Refused: Gate 4 (presets); per-field control is `SetRenderSettings` |
 | `SetVibePreset` | `{preset_id, ...}` | Refused: Gate 4 |
 | `SetPerformancePolicy` | `{...}` | Refused: Gate 2 / Gate 4 |
-| `ImportWallpaper` | `{path, options}` | Refused: Gate 5 |
+| `ImportWallpaper` | `{path, options}` | Refused: Gate 5 (`SelectWallpaper` covers the discovered wallpaper) |
 | `CancelJob` | `{job_id}` | Refused: Gate 5 |
 | `ApplyPackage` | `{package_id}` | Refused: M3 |
 
@@ -268,6 +275,90 @@ state machine (`Listening`/`AudioActive` once capture is owned).
 Only summaries cross IPC. Individual PCM samples never do: the engine passes
 feature frames to its own renderer in-process.
 
+
+### 6.3 Wallpaper and render payloads (Gate 2)
+
+`GetWallpapers` returns the read-only discovery result:
+
+```json
+{
+  "backend": "windows-idesktopwallpaper",
+  "slideshow": "enabled",
+  "digest": "c456cf67286a4fc8",
+  "monitors": [
+    { "monitorId": "\\\\?\\DISPLAY#...", "width": 3840, "height": 2160,
+      "left": 0, "top": 0, "attached": true, "kind": "stillImage",
+      "path": "C:\\Users\\...\\a.jpg" }
+  ],
+  "sources": [ { "path": "C:\\Users\\...\\a.jpg", "monitors": ["\\\\?\\DISPLAY#..."] } ],
+  "imageLess": false,
+  "selected": { "path": "C:\\Users\\...\\a.jpg", "monitorId": "\\\\?\\DISPLAY#..." },
+  "hosting": { "wallpaperHosting": false, "perMonitorDiscovery": true, "os": "windows" }
+}
+```
+
+`GetAnalysis`, `SelectWallpaper` and `AnalyzeWallpaper` return:
+
+```json
+{
+  "state": "ready",              // idle | analyzing | ready | failed
+  "cache": "hit",                // hit | miss | invalid | null
+  "loadMs": 1092,                // wall time of this load, including decode + upload
+  "error": null,
+  "monitorId": "\\\\?\\DISPLAY#...",
+  "cacheRoot": "C:\\Users\\...\\DiscoDesk\\cache\\analysis",
+  "pipelineVersion": 3,
+  "analysis": {
+    "source": { "sha256": "1321...", "width": 4124, "height": 2626,
+                "format": "jpg", "orientation": 1, "byteLen": 7061949 },
+    "method": "heuristic",
+    "depth": { "source": "heuristic", "modelId": "heuristic-luminance-v1",
+               "modelVersion": "", "confidence": 45 },
+    "confidence": 61,
+    "palette": ["#282828", "#d83888"],
+    "luminanceMean": 0.329, "contrast": 0.141,
+    "protectedFraction": 0.205, "particleSafeFraction": 0.444,
+    "mapsWidth": 320, "mapsHeight": 204,
+    "analysisMicros": 13130, "pipelineVersion": 3
+  }
+}
+```
+
+`GetRenderTelemetry` returns the adapter, the motion budget actually in force, the
+bounded timing percentiles and the audio state the renderer last saw:
+
+```json
+{
+  "state": "ready", "gpuReady": true, "deviceLost": false, "frames": 6,
+  "adapter": { "name": "AMD Radeon RX 6700 XT", "backend": "Dx12",
+               "deviceType": "DiscreteGpu", "softwareFallback": false },
+  "settings": { "intensity": 0.45, "parallax": 0.35, "quality": "balanced", "...": 0 },
+  "motion": { "parallax": 0.0031, "breathing": 0.00135, "particles": 0.1125,
+              "audioGain": 0.45, "anyMotion": true },
+  "wallpaperSize": [4124, 2626], "mapsSize": [320, 204],
+  "upload": { "uploadMicros": 2396, "textureBytes": 43318496 },
+  "frame": { "width": 1280, "height": 814, "jpegBytes": 410863, "frameIndex": 6 },
+  "frameTiming": { "samples": 6, "p50Micros": 3373, "p95Micros": 19582, "worstMicros": 19582 },
+  "audio": { "energy": 0.31, "silent": false, "stale": false, "...": 0 },
+  "hosting": { "wallpaperHosting": false }
+}
+```
+
+`GetPreviewFrame` returns one frame produced by the engine's wgpu renderer:
+
+```json
+{
+  "image": "data:image/jpeg;base64,/9j/4AAQ...",
+  "width": 1280, "height": 814, "jpegBytes": 410863, "jpegQuality": 82,
+  "frameIndex": 6, "reused": false, "ageMs": 0
+}
+```
+
+`reused: true` with a non-zero `ageMs` means the engine coalesced the request: the
+frame interval had not elapsed, so the previous frame was returned instead of
+rendering again. The encoded frame is capped at 640 KiB (inside the 1 MiB frame
+limit); if quality 55 still exceeds it, the command fails with an explicit error
+rather than truncating the image.
 ### 6.1 Capability reporting is honest
 
 `GetPlatformCapabilities` at Gate 0 reports `probed: false` and `"unknown"` for

@@ -163,3 +163,41 @@ Then, in one change:
 Until then, the honest statement is: **the project licence is undecided; the dependency
 graph is compatible with a permissive or closed-source distribution; the product is not
 cleared for distribution.**
+
+---
+
+## Appendix: Gate 2 dependency audit
+
+The project licence is still **not selected**; this appendix records the new
+third-party components that Gate 2 adds, so the owner decision is made with complete
+information. Every licence below was read from the crate's own metadata through
+`cargo deny list` (see `THIRD_PARTY_NOTICES.md`), not from memory.
+
+| Component | Version | Source | Licence | Commercial use | Redistribution | Notices required |
+|---|---|---|---|---|---|---|
+| `wgpu` | 30.0.2 | crates.io | MIT OR Apache-2.0 | Yes | Yes, with notice | License text + copyright |
+| `wgpu-core`, `wgpu-hal`, `wgpu-types`, `naga`, `wgpu-naga-bridge` | 30.0.2 | crates.io | MIT OR Apache-2.0 | Yes | Yes, with notice | License text + copyright |
+| `image` | 0.25.10 | crates.io | MIT OR Apache-2.0 | Yes | Yes, with notice | License text + copyright |
+| `sha2` | 0.11.2 | crates.io | MIT OR Apache-2.0 | Yes | Yes, with notice | License text + copyright |
+| `bytemuck`, `bytemuck_derive` | 1.25.2 / 1.12.1 | crates.io | Zlib OR Apache-2.0 OR MIT | Yes | Yes, with notice | Choose one of the three |
+| `pollster` | 1.0.3 | crates.io | MIT OR Apache-2.0 | Yes | Yes, with notice | License text + copyright |
+
+Transitive additions include `naga`'s dependencies, `gpu-allocator`, `range-alloc`,
+`renderdoc-sys` (MIT), `png`, `zune-jpeg`, `moxcms`, `pxfm`, `fdeflate`, `flate2`,
+`miniz_oxide`, `byteorder-lite` and `image-webp`. All are permissive and all appear in
+`THIRD_PARTY_NOTICES.md`; `cargo deny check all` passes.
+
+### Model weights
+
+**None.** Gate 2 bundles no depth model, downloads none, and references no checkpoint.
+The depth output is a deterministic heuristic labelled as such in code, in the cache
+key, in the UI and in `docs/IMAGE_PIPELINE.md`. If a model is added later, its weights,
+their licence, the runtime (ONNX Runtime is still **unverified** — see the main report)
+and the redistribution terms must be recorded here before it ships.
+
+### What this means for the owner decision
+
+Gate 2 does not narrow the licence choice: every new dependency is permissive and
+compatible with MIT, Apache-2.0, a dual MIT/Apache-2.0 release and a proprietary
+release. The distribution blockers recorded above (the unverified ONNX Runtime and
+Steamworks terms, and the absent project licence) are unchanged by this gate.

@@ -1,0 +1,156 @@
+# Rendering — GPU canvas, motion budget and audio mapping
+
+**Status:** implemented, automated-tested and hardware-tested on this machine.
+No desktop host exists yet; see §8.
+
+Code: `crates/dd-renderer` (`settings.rs`, `audio.rs`, `maps.rs`, `renderer.rs`,
+`shaders/wallpaper.wgsl`). Decision record: `docs/ADR/0014`.
+
+---
+
+## 1. What the renderer is given
+
+| Input | Source | Units |
+|---|---|---|
+| Wallpaper | decoded by `dd-analysis`, uploaded as `Rgba8UnormSrgb` | 8-bit sRGB, source resolution |
+| `maps_a` | `RenderMaps` from the analysis | R luminance, G depth, B saliency, A protect |
+| `maps_b` | `RenderMaps` | R particle-safe, G highlight, B edge |
+| Uniforms | `RenderSettings` → `MotionBudget`, `VisualResponse` | 0..1, radians, seconds |
+| Size | `RenderSettings::preview_size(source)` | even pixels, long edge by quality |
+
+PCM never reaches this crate. Audio arrives as the six normalised bands and
+envelopes the DSP already produces (`docs/IPC_PROTOCOL.md` §6.2).
+
+## 2. The shader, term by term
+
+One full-screen triangle, one wallpaper sample and three mask samples per pixel.
+
+1. **Cover crop** — `cover_uv` shrinks the sampled range on the axis that overflows,
+   so the wallpaper fills the frame without stretching. A 30:1 panorama is cropped,
+   never squashed.
+2. **Parallax** — `motion.xy × depth_bias × freedom`, where `freedom` falls from 1 to
+   0.05 as `protect` rises past 0.35. The budget caps `motion.xy` at **2 % of the
+   image**; the offset direction orbits with a slow phase.
+3. **Audio push** — `(bass − 0.6 × mid) × parallax_x × 0.8 × freedom`: a fraction of
+   the same 2 % budget, not a separate motion.
+4. **Breathing** — a 1 % scale about the centre, plus a sub-pixel drift, at 0.23 rad/s.
+5. **Light** — `(energy × 0.045 + bass × 0.020 + onset × 0.030) × intensity × freedom`,
+   clamped to **+8 %**. No darkening term, so nothing pumps.
+6. **Glow** — only where the image is already bright, `≤ +5 %`.
+7. **Particles** — one per cell in a 30×17 grid, drifting upward, faded at cell edges
+   so they cannot pop, masked by `particle_safe > 0.45` and by `protect`, amplitude
+   `particles × intensity`.
+
+Everything is multiplied by `intensity`. With `intensity = 0` every term is zero and
+the output is the source image at its cover crop.
+
+## 3. The motion budget
+
+Settings are runtime state at Gate 2 (nothing is persisted yet) and every value is
+clamped, with NaN/infinity refused rather than clamped:
+
+| Setting | Default | Effect at 1.0 |
+|---|---|---|
+| `motionEnabled` | true | master switch; off ⇒ `MotionBudget::default()` |
+| `reducedMotion` | false | parallax, breathing and particles **zero**; audio light capped at 12 % |
+| `intensity` | 0.45 | scales every term |
+| `parallax` | 0.35 | ≤ 2 % of the image at intensity 1 |
+| `breathing` | 0.30 | ≤ 1 % scale at intensity 1 |
+| `particles` | 0.25 | ≤ 0.1125 effective at the default intensity |
+| `frameRateLimit` | 60 | 15 / 24 / 30 / 60 only |
+| `quality` | balanced | long edge 640 / 1280 / 1920 |
+
+Reduced motion is subtractive only: it cannot add motion, and it still shows a hint
+that audio is connected.
+
+## 4. Audio mapping
+
+`dd-renderer::audio` receives the contract's fields and produces a smoothed response:
+
+- **Targets**: `energy = smoothedLevel` (fallback RMS), `bass = 0.6·env0 + 0.4·env1`,
+  `mid = mean(env2, env3, env4)`, `treble = 0.4·env4 + 0.6·env5`.
+- **Smoothing**: one-pole, attack 60 ms, release 400 ms, recomputed from the real
+  frame delta — so 30 fps and 60 fps behave the same in time.
+- **Slew limit**: 2.5 units/second absolute, so a spike cannot move a value by more
+  than `2.5 × dt`.
+- **Transients**: the onset flag raises a pulse that decays with a 120 ms constant;
+  an onset during silence is ignored.
+- **Staleness**: no update for 250 ms ⇒ treated as silence. A stopped player, a
+  removed device or a disconnected engine all decay instead of freezing.
+- **Hostile input**: NaN/infinity in any field becomes 0 before it can reach a uniform.
+
+Sixteen unit tests cover silence, transients, decay to zero, stale audio, clamping,
+determinism and the no-NaN guarantee.
+
+## 5. Frame pacing and cost
+
+- **Offscreen only.** No surface, no swapchain, no vsync at Gate 2 (there is no window
+  to present on). A frame is produced when one is requested.
+- **Rate limit**: one render per `frame_interval`; faster requests reuse the cached
+  frame and report `reused: true` with an age.
+- **Resize**: the target texture is recreated only when the requested size changes.
+- **Uploads**: once per wallpaper change; 43.3 MB for the 4124×2626 source, measured
+  at **2.4 ms**.
+- **Failure**: an uncaptured GPU error or device loss is surfaced as
+  `RenderError::DeviceLost`/`DeviceError`; the engine drops the device, re-reads the
+  wallpaper (cache hit), re-uploads and reports the failure instead of silently
+  rendering black forever.
+
+### Measured
+
+Host: Windows 10 19045, **AMD Radeon RX 6700 XT**, DX12, driver 32.0.21045.29003.
+Preview 1280×814 (balanced) of a 4124×2626 wallpaper.
+
+| Metric | Value |
+|---|---|
+| p50 frame (submit + readback) | **3.37 ms** |
+| p95 frame | 19.6 ms (first frame: pipeline creation) |
+| Upload | 2.4 ms / 43.3 MB |
+| Preview JPEG | ~410 KiB at q82, 1280×814 |
+| Encoded-frame ceiling | 640 KiB, else quality drops once, then an explicit error |
+
+These are **CPU-side** numbers for one frame on one adapter. They are not a claim
+about total system GPU utilisation, and no other hardware has been measured.
+
+## 6. Studio preview
+
+`docs/ADR/0014` explains why the Studio shows engine-rendered frames rather than a
+canvas. The panel shows the image, its dimensions, frame index, adapter, frame
+timings, cache status, confidence, protection fractions and audio state, and tells
+the user when desktop hosting is not part of this milestone.
+
+## 7. Controls, and what they actually change
+
+| Control | Effect |
+|---|---|
+| Wallpaper source (multi-monitor only) | `SelectWallpaper` → re-analysis → new textures |
+| Motion on/off | `motionEnabled` → zero motion budget |
+| Reduced motion | removes parallax, breathing, particles |
+| Reaction / Parallax / Breathing / Particles | 0..1 sliders, debounced 180 ms, applied to the live renderer |
+| Frame rate | 15/24/30/60, changes the render interval |
+| Preview quality | changes the preview size (measured: balanced → 1280×814, high → 1920×1222) |
+| Re-analyse | `AnalyzeWallpaper` with `CacheMode::Recompute` |
+| Restore defaults | resets the whole settings object |
+
+Sliders are disabled when motion is off, because they would otherwise do nothing.
+
+## 8. What this is not
+
+- **No desktop host.** The Windows wallpaper is not replaced and `GetPlatformCapabilities`
+  still reports `wallpaperHosting: false`. Gate 3 owns the WorkerW/host integration.
+- **No model.** Depth is the labelled heuristic; confidence is capped at 65 and
+  parallax is correspondingly small.
+- **No beat tracking.** Onset pulses are spectral-flux transients, not tempo.
+- **No total GPU utilisation claim.** The numbers in §5 are per-frame CPU timings on
+  one adapter, with GPU execution included only because the readback blocks.
+
+## 9. Troubleshooting
+
+| Symptom | Meaning |
+|---|---|
+| "engine renderer unavailable: no graphics adapter" | no D3D12 adapter and no WARP fallback; the rest of the engine still works |
+| Preview panel says "software rendering" | WARP or a CPU adapter; motion is slower but correct |
+| `device lost` in the adapter row | the engine recreated the device; if it repeats, check the driver |
+| "the wallpaper is still being analysed" | the analysis thread has not finished; the panel retries |
+| "the wallpaper changed on disk; select it again" | the file's SHA-256 no longer matches what was loaded |
+| "frame is N bytes at the lowest quality" | the encoder could not fit one IPC frame; lower the quality level |

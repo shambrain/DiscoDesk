@@ -30,9 +30,14 @@ DiscoDesk is a planned local-first, cross-platform audio-reactive wallpaper engi
 - **Gate 1 audio:** WASAPI system loopback capture, a deterministic six-band DSP, a
   telemetry CLI, and an audio panel in the Studio. Measured on real hardware; see
   [docs/AUDIO_PIPELINE.md](docs/AUDIO_PIPELINE.md).
+- **Gate 2 wallpaper:** read-only discovery of the wallpaper Windows is actually
+  showing, local analysis with a versioned cache, a wgpu renderer with a restrained
+  motion budget, and a Studio panel showing the engine-rendered preview. Measured on
+  real hardware; see [docs/IMAGE_PIPELINE.md](docs/IMAGE_PIPELINE.md) and
+  [docs/RENDERING.md](docs/RENDERING.md).
 
-**Not implemented:** the wgpu renderer, image analysis, the Windows wallpaper host, and
-everything in M2/M3. No CPU, GPU, memory, compatibility or
+**Not implemented:** replacing the Windows desktop itself (Gate 3), a verified depth
+model, and everything in M2/M3. No CPU, GPU, memory, compatibility or
 model-accuracy target is certified until it is measured on supported hardware.
 
 Status detail and evidence: [docs/IMPLEMENTATION_STATE.md](docs/IMPLEMENTATION_STATE.md).
