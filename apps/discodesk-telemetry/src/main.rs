@@ -92,6 +92,14 @@ struct Cli {
     /// Ask the engine to shut down and exit.
     #[arg(long)]
     shutdown: bool,
+
+    /// Turn motion on or off in the engine, then print the render telemetry.
+    #[arg(long, value_name = "on|off")]
+    motion: Option<String>,
+
+    /// Turn reduced motion on or off in the engine, then print the render telemetry.
+    #[arg(long, value_name = "on|off")]
+    reduced_motion: Option<String>,
 }
 
 fn main() -> ExitCode {
@@ -126,6 +134,31 @@ fn run(cli: &Cli, endpoint: &str) -> Result<ExitCode, String> {
     }
 
     let mut request_id = 10_u64;
+
+    if cli.motion.is_some() || cli.reduced_motion.is_some() {
+        let telemetry = request(transport.as_mut(), request_id, "GetRenderTelemetry", None)?;
+        let mut settings = telemetry
+            .result
+            .as_ref()
+            .and_then(|result| result.get("settings"))
+            .cloned()
+            .ok_or("the engine did not report its render settings")?;
+        if let Some(value) = &cli.motion {
+            settings["motionEnabled"] = Value::Bool(parse_switch("--motion", value)?);
+        }
+        if let Some(value) = &cli.reduced_motion {
+            settings["reducedMotion"] = Value::Bool(parse_switch("--reduced-motion", value)?);
+        }
+        request_id = request_id.wrapping_add(1).max(1);
+        let applied = request(
+            transport.as_mut(),
+            request_id,
+            "SetRenderSettings",
+            Some(settings),
+        )?;
+        print_response(cli.json, &applied);
+        return Ok(ExitCode::SUCCESS);
+    }
 
     if cli.shutdown {
         let response = request(transport.as_mut(), request_id, "ShutdownEngine", None)?;
@@ -216,6 +249,15 @@ fn request(
         return Err(format!("engine error {}: {}", error.code, error.message));
     }
     Ok(response)
+}
+
+/// Parses an `on`/`off` command-line switch.
+fn parse_switch(name: &str, value: &str) -> Result<bool, String> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "on" | "true" | "1" => Ok(true),
+        "off" | "false" | "0" => Ok(false),
+        other => Err(format!("{name} expects on or off, got {other}")),
+    }
 }
 
 /// Prints a response in the selected format.

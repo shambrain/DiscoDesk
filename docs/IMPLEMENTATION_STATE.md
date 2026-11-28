@@ -524,6 +524,12 @@ hardware adapter (`softwareFallback: false`).
 | Upload | 2.4 ms for a 43.3 MB texture |
 | Preview encode | JPEG q82, ~410 KiB |
 | Audio DSP during the same session | p50 19–32 µs, one **15.6 ms** startup outlier, 0 dropped of 83,439 packets |
+| Steady state, 240 frames | **p50 1.90 ms, p95 2.21 ms, worst 5.83 ms** |
+| Working set, 300 preview frames | 16.7 MB before the GPU, **224.8 MB** after the first 60, flat to ±0.5 MB across the next 240 |
+| Render fidelity vs source | luminance correlation **0.986**, mean absolute difference **1.7 %** (JPEG plus the instantaneous parallax offset) |
+
+The earlier p50/p95 (3.37 / 19.6 ms) came from a six-frame run that included device
+and pipeline creation; the steady-state numbers above are the ones to quote.
 
 The audio outlier is recorded, not smoothed over: it is the first hop after process
 start, well inside the 23 ms hop budget but 500× the steady state.
@@ -543,6 +549,17 @@ start, well inside the 23 ms hop budget but 500× the steady state.
 3. **The Gate 2 invoke handler list was incomplete** in one edit; eight commands were
    compiled but not registered. Found by checking the window rather than the build.
 
+### 9.4b Reduced motion and motion-off, verified on the engine
+
+Through `discodesk-telemetry --reduced-motion/--motion` against the live engine:
+
+| Setting | parallax | breathing | particles | audio gain | any motion |
+|---|---|---|---|---|---|
+| baseline | 0.00315 | 0.00135 | 0.1125 | 0.45 | true |
+| reduced motion | **0** | **0** | **0** | 0.054 | **false** |
+| motion off | **0** | **0** | **0** | **0** | **false** |
+| restored | 0.00315 | 0.00135 | 0.1125 | 0.45 | true |
+
 ### 9.5 Deliberately not claimed
 
 - **Windows desktop hosting.** The desktop wallpaper is not replaced. Preview frames
@@ -557,6 +574,8 @@ start, well inside the 23 ms hop budget but 500× the steady state.
   not exercised.
 - **Device-loss recovery.** Implemented (drop, reload, re-upload, report) but not
   induced on hardware; there is no supported way to force a TDR from a test.
+- **Long-run memory.** 300 preview frames stayed flat at 224.8 MB, which is evidence
+  of no per-frame leak, not a multi-hour soak test.
 - **Any performance claim on other GPUs, resolutions or drivers.**
 
 ### 9.6 Gate 2 acceptance
@@ -577,7 +596,7 @@ start, well inside the 23 ms hop budget but 500× the steady state.
 | Reduced motion and conservative defaults | **Met** — reduced motion zeroes displacement; defaults are 0.45/0.35/0.30/0.25 |
 | Real current-wallpaper preview tested here | **Met** — `scripts/gate2-diagnostic.ps1`, all checks passed |
 | Adapter and performance recorded | **Met** — §9.3 |
-| Automated tests and CI pass | **Pending this commit's CI run** |
+| Automated tests and CI pass | **Pending this commit's CI run**; a clean clone of `61c7520` with no `target/`, `node_modules/` or `dist/` ran `scripts/check.ps1` to exit 0 |
 | Visual Studio build/debug integration intact | **Met for build; debugger session still awaits a human** |
 | Documentation and execution-state updated | **Met** |
 | No wallpaper, private data or diagnostics committed | **Met** — diagnostics under `%TEMP%`, wallpaper untouched |

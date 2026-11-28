@@ -134,6 +134,14 @@ the user when desktop hosting is not part of this milestone.
 
 Sliders are disabled when motion is off, because they would otherwise do nothing.
 
+The same settings are reachable without the UI, for diagnostics:
+
+```powershell
+discodesk-telemetry --render                       # current settings and motion budget
+discodesk-telemetry --reduced-motion on            # applies, then prints the telemetry
+discodesk-telemetry --motion off
+```
+
 ## 8. What this is not
 
 - **No desktop host.** The Windows wallpaper is not replaced and `GetPlatformCapabilities`

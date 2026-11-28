@@ -163,10 +163,21 @@ target\release\discodesk-studio.exe --probe
 
 With the engine running:
 
-```powershell
-target\release\discodesk-telemetry.exe                    # one human-readable snapshot
 target\release\discodesk-telemetry.exe --watch            # continuous
 target\release\discodesk-telemetry.exe --json --interval 100
+target\release\discodesk-telemetry.exe --wallpapers       # what Windows is showing
+target\release\discodesk-telemetry.exe --analysis         # analysis and cache status
+target\release\discodesk-telemetry.exe --render           # adapter, timings, motion budget
+target\release\discodesk-telemetry.exe --preview-dir $env:TEMP\dd --frames 6
+target\release\discodesk-telemetry.exe --reduced-motion on
+```
+
+The preview frames are produced by the engine's GPU renderer over IPC; the CLI never
+creates a GPU device. `--reduced-motion`/`--motion` change the engine's live settings,
+which is how the reduced-motion behaviour above was measured.
+
+```powershell
+scripts\gate2-diagnostic.ps1    # full real-machine check, writes report.json outside the repo
 ```
 
 The CLI reads from the engine over IPC; it never opens the audio device itself. Nothing
