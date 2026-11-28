@@ -1070,6 +1070,20 @@ mod tests {
     }
 
     #[test]
+    fn a_unicode_path_is_read_and_cached() {
+        // Windows paths are UTF-16; a non-ASCII directory and file name must work
+        // through std::fs without the analysis re-encoding anything.
+        let root = TempRoot::new("unicode");
+        let pipeline = root.pipeline(AnalysisSettings::default());
+        let path = root.write("图片 – test ✓.png", &png(40, 30));
+        let first = pipeline.analyze_file(&path).expect("unicode path");
+        assert_eq!(first.cache, CacheStatus::Miss);
+        assert_eq!(first.result.meta.source.width, 40);
+        let second = pipeline.analyze_file(&path).expect("second");
+        assert_eq!(second.cache, CacheStatus::Hit);
+    }
+
+    #[test]
     fn the_palette_is_bounded_by_the_setting() {
         let root = TempRoot::new("palette");
         let pipeline = root.pipeline(AnalysisSettings {
