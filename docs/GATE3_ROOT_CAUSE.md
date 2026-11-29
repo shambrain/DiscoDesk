@@ -76,6 +76,28 @@ WorkerW is still not visible (a few pixels at the screen edge show). The desktop
 is composed above GDI child windows in this layout, so placing a child window inside the
 desktop surface cannot show through. That is a composition behaviour, not a placement bug.
 
+## 3c. SOLVED: where the host must sit (measured 2026-11-29)
+
+A complete hierarchy dump after the split shows why every earlier placement failed, and
+one placement that works:
+
+```text
+idx 746  WorkerW  top-level, visible, full screen, CONTAINS SHELLDLL_DefView   <- icons
+idx 747  WorkerW  child of Progman, visible, full screen, WS_EX_LAYERED        <- wallpaper
+idx 748  Progman
+```
+
+The wallpaper is a **layered child of Progman**, and the icons live in a *separate
+top-level* `WorkerW`. Placing the host at the **bottom** of Progman's children put it
+behind the layered wallpaper (hence the sliver). Placing it at the **top** of Progman's
+children puts it between the wallpaper and the icons.
+
+Verified with the magenta probe: the host's pixels now cover the whole desktop and appear
+**behind normal application windows** (`probe-above-wallpaper.png`), which is the wallpaper
+layer. `desktop_window()` now returns the placement, and `HostWindow::create` uses
+`HWND_TOP` only when the wallpaper layer is layered and `SHELLDLL_DefView` is not a child
+of the same parent.
+
 ## 4. Every placement attempted, and its measured result
 
 | # | Placement | Result | Evidence |

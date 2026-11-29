@@ -196,7 +196,7 @@ pub fn enable_per_monitor_dpi() -> bool {
 /// must verify the result with [`HostWindow::create`], which fails rather than
 /// attaching to a window that cannot host.
 #[must_use]
-pub fn desktop_window() -> Option<(HWND, bool)> {
+pub fn desktop_window() -> Option<(HWND, bool, bool)> {
     // SAFETY: every call is a documented window query or SendMessageTimeout; every
     // handle is validated before being returned.
     unsafe {
@@ -226,32 +226,66 @@ pub fn desktop_window() -> Option<(HWND, bool)> {
             let mut state = DiscoveryState::default();
             let _ = EnumWindows(Some(enum_workerw), LPARAM((&raw mut state) as isize));
             if let Some(candidate) = state.candidate {
-                return Some((candidate, true));
+                return Some((candidate, true, false));
             }
 
             // 2. The top-level WorkerW that now owns SHELLDLL_DefView. Once the shell has
             //    split the desktop, this window is the visible desktop surface; a child
             //    placed at the bottom of its children sits below the icon view.
             if let Some(owner) = find_defview_workerw() {
-                return Some((owner, true));
+                return Some((owner, true, false));
             }
 
             // 3. A WorkerW inside Progman (raised-desktop layout).
+            // A layered full-screen WorkerW inside Progman is where this shell paints the
+            // wallpaper. A GDI child placed *above* it is between the wallpaper and the
+            // icon layer (the icons live in a separate top-level WorkerW after the split),
+            // which is the one arrangement that is both visible and behind the icons.
             if let Ok(worker) = FindWindowExW(Some(progman), None, w!("WorkerW"), PCWSTR::null())
                 && !worker.is_invalid()
                 && window_is_large(worker)
             {
-                return Some((worker, true));
+                let layered = window_is_layered(worker);
+                let split = defview_parent_is_not(progman);
+                return Some((progman, true, layered && split));
             }
         }
 
         // 3. No dedicated layer. DefView can be the wallpaper painter on some builds.
         if let Some(defview) = find_defview() {
-            return Some((defview, false));
+            return Some((defview, false, false));
         }
 
         // 4. Last resort: Progman.
-        Some((progman, false))
+        Some((progman, false, false))
+    }
+}
+
+/// Whether a window is layered (`WS_EX_LAYERED`).
+///
+/// A layered window's children are not composited, which is why a host parented into a
+/// layered wallpaper layer never appeared.
+unsafe fn window_is_layered(window: HWND) -> bool {
+    // SAFETY: a style query by handle.
+    unsafe {
+        let ex = windows::Win32::UI::WindowsAndMessaging::GetWindowLongPtrW(
+            window,
+            windows::Win32::UI::WindowsAndMessaging::GWL_EXSTYLE,
+        ) as u32;
+        ex & 0x0008_0000 != 0
+    }
+}
+
+/// Whether `SHELLDLL_DefView` is a child of something other than `parent`.
+fn defview_parent_is_not(parent: HWND) -> bool {
+    match find_defview() {
+        // `GetParent` is safe for this check.
+        Some(defview) => unsafe {
+            windows::Win32::UI::WindowsAndMessaging::GetParent(defview)
+                .map(|owner| owner != parent)
+                .unwrap_or(false)
+        },
+        None => false,
     }
 }
 
@@ -467,7 +501,7 @@ impl HostWindow {
         if rect.width == 0 || rect.height == 0 {
             return Err("the monitor rectangle is empty".to_owned());
         }
-        let (parent, dedicated_layer) = desktop_window().ok_or_else(|| {
+        let (parent, dedicated_layer, place_on_top) = desktop_window().ok_or_else(|| {
             "no desktop window could be found; the shell may not be running".to_owned()
         })?;
 
@@ -518,12 +552,19 @@ impl HostWindow {
                 return Err("the wallpaper host window handle is not a window".to_owned());
             }
 
-            // New children are created on top. Send the host to the bottom of the
-            // parent's children so it stays behind the icon view when the parent is
-            // Progman (the normal case when the shell has no spare WorkerW).
+            // New children are created on top. When the shell paints the wallpaper in a
+            // layered WorkerW inside Progman and the icons live in a separate top-level
+            // WorkerW, being at the top of Progman's children puts the host between the
+            // wallpaper and the icons. Otherwise it goes to the bottom, so it stays behind
+            // the icon view that lives inside Progman.
+            let insert_after = if place_on_top {
+                windows::Win32::UI::WindowsAndMessaging::HWND_TOP
+            } else {
+                HWND_BOTTOM
+            };
             SetWindowPos(
                 hwnd,
-                Some(HWND_BOTTOM),
+                Some(insert_after),
                 0,
                 0,
                 0,
