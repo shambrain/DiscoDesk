@@ -21,11 +21,15 @@ use crate::bands::{BAND_COUNT, BandMap, amplitude_to_unit};
 use crate::envelope::EnvelopeFollower;
 use crate::fft::{Complex, Fft, FftError};
 use crate::flux::{OnsetDetector, SpectralFlux};
+use crate::spectrum::{
+    SPECTRUM_CAPACITY, SPECTRUM_CHOICES, SpectrumMap, WAVEFORM_SAMPLES, centroid_and_rolloff,
+    decimate,
+};
 use crate::spring::SpringDamper;
 use crate::window::HannWindow;
 
 /// Errors constructing a [`DspEngine`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, Clone, Copy, PartialEq, thiserror::Error)]
 pub enum DspError {
     /// The FFT size is not usable.
     #[error("invalid FFT size {0}: expected a power of two of at least 64")]
@@ -36,6 +40,17 @@ pub enum DspError {
     /// The sample rate is not usable.
     #[error("invalid sample rate {0}: must be at least 8000 Hz")]
     InvalidSampleRate(u32),
+    /// The spectrum resolution is not one of the supported choices.
+    #[error("invalid spectrum bin count {0}: expected 32, 64, 96 or 128")]
+    InvalidSpectrumBins(usize),
+    /// The spectrum frequency range is not usable.
+    #[error("invalid spectrum range {min_hz}..{max_hz} Hz")]
+    InvalidSpectrumRange {
+        /// Lower edge in hertz.
+        min_hz: f32,
+        /// Upper edge in hertz.
+        max_hz: f32,
+    },
     /// The underlying FFT could not be built.
     #[error("fft: {0}")]
     Fft(#[from] FftError),
@@ -62,6 +77,12 @@ pub struct DspConfig {
     pub flux_sensitivity: f32,
     /// Time for the smoothed level to settle, in milliseconds.
     pub spring_settle_ms: f32,
+    /// Display bins in the high-resolution spectrum: 32, 64, 96 or 128.
+    pub spectrum_bins: usize,
+    /// Lowest frequency the spectrum covers, in hertz.
+    pub spectrum_min_hz: f32,
+    /// Highest frequency the spectrum covers, in hertz.
+    pub spectrum_max_hz: f32,
 }
 
 impl Default for DspConfig {
@@ -76,6 +97,9 @@ impl Default for DspConfig {
             silence_floor_dbfs: -60.0,
             flux_sensitivity: 12.0,
             spring_settle_ms: 120.0,
+            spectrum_bins: 64,
+            spectrum_min_hz: 30.0,
+            spectrum_max_hz: 16_000.0,
         }
     }
 }
@@ -95,6 +119,20 @@ impl DspConfig {
         }
         if self.hop_size == 0 || self.hop_size > self.fft_size {
             return Err(DspError::InvalidHopSize(self.hop_size));
+        }
+        if !SPECTRUM_CHOICES.contains(&self.spectrum_bins) {
+            return Err(DspError::InvalidSpectrumBins(self.spectrum_bins));
+        }
+        if !self.spectrum_min_hz.is_finite()
+            || !self.spectrum_max_hz.is_finite()
+            || self.spectrum_min_hz < 20.0
+            || self.spectrum_max_hz <= self.spectrum_min_hz
+            || self.spectrum_max_hz > sample_rate as f32 / 2.0
+        {
+            return Err(DspError::InvalidSpectrumRange {
+                min_hz: self.spectrum_min_hz,
+                max_hz: self.spectrum_max_hz,
+            });
         }
         Ok(())
     }
@@ -130,6 +168,17 @@ pub struct FeatureFrame {
     pub onset_strength: f32,
     /// Whether the frame is at or below the silence floor.
     pub is_silent: bool,
+    /// Logarithmically spaced display spectrum, `0..=1`. Only the first
+    /// [`Self::spectrum_bins`] entries are meaningful.
+    pub spectrum: [f32; SPECTRUM_CAPACITY],
+    /// How many entries of [`Self::spectrum`] are in use.
+    pub spectrum_bins: u16,
+    /// Decimated time-domain samples of the analysis window, `-1..=1`.
+    pub waveform: [f32; WAVEFORM_SAMPLES],
+    /// Spectral centroid in hertz, 0 when silent.
+    pub spectral_centroid_hz: f32,
+    /// 85 % spectral rolloff in hertz, 0 when silent.
+    pub spectral_rolloff_hz: f32,
 }
 
 impl FeatureFrame {
@@ -150,21 +199,37 @@ impl FeatureFrame {
             onset: false,
             onset_strength: 0.0,
             is_silent: true,
+            spectrum: [0.0; SPECTRUM_CAPACITY],
+            spectrum_bins: 0,
+            waveform: [0.0; WAVEFORM_SAMPLES],
+            spectral_centroid_hz: 0.0,
+            spectral_rolloff_hz: 0.0,
         }
+    }
+
+    /// The number of valid spectrum bins.
+    #[must_use]
+    pub fn spectrum_len(&self) -> usize {
+        usize::from(self.spectrum_bins).min(SPECTRUM_CAPACITY)
     }
 
     /// Whether every numeric field is finite. A frame that fails this must never
     /// reach the renderer.
     #[must_use]
     pub fn is_finite(&self) -> bool {
+        let bins = self.spectrum_len();
         self.level_rms.is_finite()
             && self.level_peak.is_finite()
             && self.loudness_dbfs.is_finite()
             && self.smoothed_level.is_finite()
             && self.spectral_flux.is_finite()
             && self.onset_strength.is_finite()
+            && self.spectral_centroid_hz.is_finite()
+            && self.spectral_rolloff_hz.is_finite()
             && self.bands.iter().all(|v| v.is_finite())
             && self.band_envelopes.iter().all(|v| v.is_finite())
+            && self.spectrum[..bins].iter().all(|v| v.is_finite())
+            && self.waveform.iter().all(|v| v.is_finite())
     }
 }
 
@@ -185,6 +250,8 @@ pub struct DspEngine {
     magnitudes: Vec<f32>,
     band_map: BandMap,
     band_amplitudes: [f32; BAND_COUNT],
+    spectrum_map: SpectrumMap,
+    spectrum: [f32; SPECTRUM_CAPACITY],
     envelopes: [EnvelopeFollower; BAND_COUNT],
     flux: SpectralFlux,
     onset: OnsetDetector,
@@ -225,6 +292,14 @@ impl DspEngine {
             magnitudes: vec![0.0; bin_count],
             band_map: BandMap::new(bin_hz, bin_count),
             band_amplitudes: [0.0; BAND_COUNT],
+            spectrum_map: SpectrumMap::new(
+                bin_hz,
+                bin_count,
+                config.spectrum_min_hz,
+                config.spectrum_max_hz,
+                config.spectrum_bins,
+            ),
+            spectrum: [0.0; SPECTRUM_CAPACITY],
             envelopes: [EnvelopeFollower::new(config.attack_ms, config.release_ms, hop_seconds);
                 BAND_COUNT],
             flux: SpectralFlux::new(bin_count, config.flux_sensitivity),
@@ -359,6 +434,14 @@ impl DspEngine {
         let onset_strength = self.onset.update(flux);
         let onset = onset_strength.is_some();
 
+        // Visualizer data: log spectrum, decimated waveform and spectral shape.
+        self.spectrum_map
+            .levels(&self.magnitudes, floor, &mut self.spectrum);
+        let mut waveform = [0.0_f32; WAVEFORM_SAMPLES];
+        decimate(&self.history, &mut waveform);
+        let (centroid_hz, rolloff_hz) =
+            centroid_and_rolloff(&self.magnitudes, self.sample_rate as f32 / fft_size as f32);
+
         self.frame_index += 1;
         self.produced += 1;
 
@@ -376,6 +459,11 @@ impl DspEngine {
             onset,
             onset_strength: onset_strength.unwrap_or(0.0),
             is_silent,
+            spectrum: self.spectrum,
+            spectrum_bins: self.config.spectrum_bins.min(SPECTRUM_CAPACITY) as u16,
+            waveform,
+            spectral_centroid_hz: centroid_hz,
+            spectral_rolloff_hz: rolloff_hz,
         };
 
         // Guarantee the contract even if a future change introduces a NaN.

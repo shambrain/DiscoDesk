@@ -26,6 +26,7 @@ pub mod engine;
 pub mod envelope;
 pub mod fft;
 pub mod flux;
+pub mod spectrum;
 pub mod spring;
 pub mod window;
 
@@ -34,5 +35,9 @@ pub use engine::{DspConfig, DspEngine, DspError, FeatureFrame};
 pub use envelope::EnvelopeFollower;
 pub use fft::{Complex, Fft, FftError};
 pub use flux::{OnsetDetector, SpectralFlux};
+pub use spectrum::{
+    SPECTRUM_CAPACITY, SPECTRUM_CHOICES, SpectrumMap, WAVEFORM_SAMPLES, centroid_and_rolloff,
+    decimate,
+};
 pub use spring::SpringDamper;
 pub use window::HannWindow;
