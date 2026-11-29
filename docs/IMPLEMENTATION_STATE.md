@@ -672,4 +672,4 @@ performance numbers exist for the same reason.
 | Wallpaper files/configuration unchanged | **Met** — read-only APIs only; a test and the diagnostic verify hashes |
 | Reduced motion / motion off | **Met for the preview** (measured); the host uses the same budget |
 | Performance measured | **Only Gate 2 numbers**; hosting NOT-VERIFIED |
-| CI and CodeQL | **See the completion report** |
+| CI and CodeQL | **Met for the code state** — CI [46241546148](https://github.com/shambrain/DiscoDesk/actions/runs/46241546148), CodeQL [46241546158](https://github.com/shambrain/DiscoDesk/actions/runs/46241546158), all five jobs; the DirectComposition spike at `bd4b88f` |
