@@ -392,11 +392,12 @@ rather than truncating the image.
 }
 ```
 
-`visible` is true only when at least one monitor is hosted on a **dedicated wallpaper
-layer** and the host is running. `dedicatedLayer` reports whether the shell exposed the
-`WorkerW` layer the host attaches to; when false the window exists but the shell is not
-compositing it, and no client may describe the desktop as animated. See
-`docs/WINDOWS_DESKTOP_HOSTING.md` §6.
+`dedicatedLayer` reports whether the shell exposed a wallpaper layer the host attached to.
+`visible` is a **claim gate, not a detector**: it is always `false` in this build, and
+`compositing` says `not-verified`, because a window can be alive and presenting while the
+compositor still does not show it. Only an actual desktop capture (the diagnostic script)
+can establish compositing. No client may describe the desktop as animated without that
+evidence. See `docs/GATE3_ROOT_CAUSE.md`.
 ### 6.1 Capability reporting is honest
 
 `GetPlatformCapabilities` at Gate 0 reports `probed: false` and `"unknown"` for

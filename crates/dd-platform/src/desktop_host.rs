@@ -197,52 +197,116 @@ pub fn enable_per_monitor_dpi() -> bool {
 /// attaching to a window that cannot host.
 #[must_use]
 pub fn desktop_window() -> Option<(HWND, bool)> {
-    // SAFETY: every call is a documented window query or the documented
-    // SendMessageTimeout; handles are validated before being returned.
+    // SAFETY: every call is a documented window query or SendMessageTimeout; every
+    // handle is validated before being returned.
     unsafe {
         let progman = FindWindowW(w!("Progman"), PCWSTR::null()).ok()?;
-        let mut pid = 0u32;
-        let _ = windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId(
-            progman,
-            Some(&mut pid),
-        );
 
-        // Ask for the spare WorkerW. `wParam = 0xD` is what current builds honour;
-        // `0` is the older form, tried second so a build that understands only one
-        // still gets a chance. Both are undocumented.
-        for wparam in [0x0D_usize, 0] {
+        // The parameter pair matters, and it is not what most sample code uses. Measured
+        // on Windows 10 19045.7846:
+        //   (0, 0)   -> accepted, no wallpaper layer
+        //   (0xD, 0) -> accepted, no wallpaper layer
+        //   (0xD, 1) -> Explorer moves SHELLDLL_DefView into a new full-screen WorkerW and
+        //               gives Progman a full-screen WorkerW child (raised desktop)
+        // So the measured-working pair is tried first, and the others remain as
+        // fallbacks for shells where a different pair is the one that works.
+        for (wparam, lparam) in [(0x0D_usize, 1isize), (0x0D, 0), (0, 0)] {
             let mut result = 0usize;
             let _ = SendMessageTimeoutW(
                 progman,
                 SPAWN_WORKERW_MESSAGE,
                 WPARAM(wparam),
-                LPARAM(0),
+                LPARAM(lparam),
                 SMTO_NORMAL,
                 1000,
                 Some(&mut result),
             );
+
+            // 1. A dedicated top-level wallpaper layer (classic layout).
             let mut state = DiscoveryState::default();
             let _ = EnumWindows(Some(enum_workerw), LPARAM((&raw mut state) as isize));
             if let Some(candidate) = state.candidate {
                 return Some((candidate, true));
             }
+
+            // 2. The top-level WorkerW that now owns SHELLDLL_DefView. Once the shell has
+            //    split the desktop, this window is the visible desktop surface; a child
+            //    placed at the bottom of its children sits below the icon view.
+            if let Some(owner) = find_defview_workerw() {
+                return Some((owner, true));
+            }
+
+            // 3. A WorkerW inside Progman (raised-desktop layout).
+            if let Ok(worker) = FindWindowExW(Some(progman), None, w!("WorkerW"), PCWSTR::null())
+                && !worker.is_invalid()
+                && window_is_large(worker)
+            {
+                return Some((worker, true));
+            }
         }
 
-        // No dedicated wallpaper window. On builds where the shell paints the wallpaper
-        // inside the icon view itself, a child of `SHELLDLL_DefView` placed at the
-        // bottom of its children sits under the icon list and above that background.
+        // 3. No dedicated layer. DefView can be the wallpaper painter on some builds.
         if let Some(defview) = find_defview() {
             return Some((defview, false));
         }
 
-        // Last resort: Progman. It owns the icon view as a child on classic shells.
+        // 4. Last resort: Progman.
         Some((progman, false))
     }
 }
 
+/// Whether a window is at least 640x480, i.e. plausibly a wallpaper surface.
+unsafe fn window_is_large(window: HWND) -> bool {
+    // SAFETY: a query by handle writing into a stack RECT.
+    unsafe {
+        let mut rect = RECT::default();
+        if windows::Win32::UI::WindowsAndMessaging::GetWindowRect(window, &raw mut rect).is_err() {
+            return false;
+        }
+        (rect.right - rect.left).max(0) >= 640 && (rect.bottom - rect.top).max(0) >= 480
+    }
+}
 #[derive(Default)]
 struct DiscoveryState {
     candidate: Option<HWND>,
+}
+
+/// Finds the top-level `WorkerW` whose child is `SHELLDLL_DefView`.
+fn find_defview_workerw() -> Option<HWND> {
+    let mut state = DiscoveryState::default();
+    // SAFETY: the callback only reads window attributes.
+    unsafe {
+        let _ = EnumWindows(
+            Some(enum_defview_workerw),
+            LPARAM((&raw mut state) as isize),
+        );
+    }
+    state.candidate
+}
+
+unsafe extern "system" fn enum_defview_workerw(
+    window: HWND,
+    parameter: LPARAM,
+) -> windows::core::BOOL {
+    // SAFETY: `parameter` is the `DiscoveryState` from `find_defview_workerw`; it
+    // outlives the enumeration and is only touched on this thread.
+    unsafe {
+        let state = &mut *(parameter.0 as *mut DiscoveryState);
+        if state.candidate.is_some() {
+            return windows::core::BOOL(0);
+        }
+        if class_of(window) != "WorkerW" {
+            return windows::core::BOOL(1);
+        }
+        if let Ok(defview) =
+            FindWindowExW(Some(window), None, w!("SHELLDLL_DefView"), PCWSTR::null())
+            && !defview.is_invalid()
+        {
+            state.candidate = Some(window);
+            return windows::core::BOOL(0);
+        }
+        windows::core::BOOL(1)
+    }
 }
 
 /// Finds `SHELLDLL_DefView` anywhere in the desktop subtree.

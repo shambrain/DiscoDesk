@@ -26,7 +26,7 @@ fn main() {
         };
         match progman {
             Ok(progman) => {
-                for wparam in [0usize, 0xD] {
+                for (wparam, lparam) in [(0usize, 0isize), (0xD, 0), (0xD, 1)] {
                     let mut result = 0usize;
                     // SAFETY: the undocumented shell message, best effort.
                     let sent = unsafe {
@@ -34,14 +34,17 @@ fn main() {
                             progman,
                             0x052C,
                             windows::Win32::Foundation::WPARAM(wparam),
-                            Default::default(),
+                            LPARAM(lparam),
                             SMTO_NORMAL,
                             1000,
                             Some(&mut result),
                         )
                     };
-                    println!("0x052C wParam={wparam} lr={} result={result}", sent.0);
-                    std::thread::sleep(std::time::Duration::from_millis(300));
+                    println!(
+                        "0x052C wParam={wparam} lParam={lparam} lr={} result={result}",
+                        sent.0
+                    );
+                    std::thread::sleep(std::time::Duration::from_millis(400));
                 }
             }
             Err(err) => println!("Progman not found: {err}"),

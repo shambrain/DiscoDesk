@@ -28,6 +28,14 @@ fn main() {
         .and_then(|value| value.parse().ok())
         .unwrap_or(10);
 
+    // SAFETY: process-wide DPI context before any window exists, so the desktop
+    // coordinates are physical and the probe covers the whole monitor.
+    unsafe {
+        let _ = windows::Win32::UI::HiDpi::SetProcessDpiAwarenessContext(
+            windows::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+        );
+    }
+
     // SAFETY: a normal window class registration and window creation; every handle is
     // checked. The window is destroyed before exit.
     unsafe {

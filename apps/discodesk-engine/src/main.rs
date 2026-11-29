@@ -764,13 +764,17 @@ fn with_render(
     }
 }
 
-/// The desktop host status, plus a derived `visible` flag that is true only when a
-/// dedicated wallpaper layer is hosting at least one monitor.
+/// The desktop host status, plus a `compositing` marker and a `visible` claim gate.
+///
+/// `visible` is **not** derived from internal state: a window can be alive, presenting and
+/// parented into a wallpaper layer while the compositor still does not show it. Only an
+/// actual desktop capture (the diagnostic script) establishes compositing, so this reports
+/// `false` and says `not-verified` until that evidence exists.
 fn desktop_status(desktop: &DesktopService) -> serde_json::Value {
     let status = desktop.status();
     let mut body = serde_json::to_value(&status).unwrap_or_else(|_| json!({}));
-    body["visible"] =
-        json!(status.dedicated_layer && status.running && !status.monitors.is_empty());
+    body["visible"] = json!(false);
+    body["compositing"] = json!("not-verified");
     body["threadRunning"] = json!(desktop.is_running());
     body["hostingAvailable"] = json!(cfg!(windows));
     body

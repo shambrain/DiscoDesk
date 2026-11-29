@@ -639,6 +639,12 @@ Two engine defects were found and fixed in the process: the desktop surface's
 pipeline for its own format), and an uncaptured wgpu validation error aborted the entire
 engine under `panic = "abort"` (the device now records it and `check_device` surfaces it).
 
+**Root cause (read-only audit):** Group Policy `NoActiveDesktop = 1` on this machine
+disables the desktop component model, so Explorer never creates the `WorkerW` wallpaper
+layer. `Progman` is legacy (no `NOREDIRECTIONBITMAP`, not topmost), and a top-level host
+window lands directly above it. Details, z-order dump and every placement:
+`docs/GATE3_ROOT_CAUSE.md`. The policy was not changed; that requires owner authorisation.
+
 **Conclusion:** the criterion "the actual Windows desktop displays the animated wallpaper"
 is **NOT-VERIFIED** here and is recorded as environment-blocked. No desktop-hosting
 performance numbers exist for the same reason.

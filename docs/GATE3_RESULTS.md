@@ -108,6 +108,30 @@ Screenshots and logs are under `%TEMP%\discodesk-gate3-diagnostic\`:
 `probe-desktop.png`, `probe-progman.png`, `probe-top.png`, `probe-toplevel.png`,
 `probe-toplevel-bottom.png`, `probe-child-plain.png`, and the `host_probe*.log` files.
 
+## 3b. Root cause (read this before concluding anything about the technique)
+
+A read-only audit found the actual blocker: this installation has Group Policy
+**`NoActiveDesktop = 1`** (plus `NoComponents`/`NoAddingComponents = 1`), which disables
+the desktop component model the shell uses to create the wallpaper `WorkerW` layer.
+`Progman` is a legacy, non-topmost, non-`NOREDIRECTIONBITMAP` window with no `WorkerW`
+child, and a top-level window lands directly *above* it rather than between wallpaper and
+icons. Full evidence, every placement and the z-order dump:
+`docs/GATE3_ROOT_CAUSE.md`.
+
+Owner authorisation was given for one controlled experiment. Findings:
+
+- `NoActiveDesktop = 0` plus a fresh Explorer did **not** create the layer.
+- With the policy off, icons shown, `Seelen UI`/`PecoFence` paused and Explorer restarted,
+  the layer still did not exist for `(0,0)` / `(0xD,0)`.
+- **`0x052C` with `wParam = 0xD, lParam = 1` did split the desktop** (a visible top-level
+  `WorkerW` owning `SHELLDLL_DefView`, plus a full-screen `WorkerW` child of `Progman`).
+- After the split, a host window at the bottom of either `WorkerW` was still not visible
+  beyond a few edge pixels: the wallpaper is composed above GDI children in that layout.
+
+Everything was restored afterwards (`NoActiveDesktop = 1`, `HideIcons = 1`, Seelen UI,
+PecoFence and its watchdog relaunched), verified by screenshot. The wallpaper file was
+never modified.
+
 ## 4. What was not run, and why
 
 - The host was **not started** through `StartDesktopHost` on the live desktop during this
