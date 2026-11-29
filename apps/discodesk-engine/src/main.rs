@@ -33,11 +33,12 @@
 
 #![forbid(unsafe_code)]
 
+mod desktop;
 mod render;
 
 use std::process::ExitCode;
 
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use clap::Parser;
 use dd_analysis::CacheMode;
@@ -52,6 +53,7 @@ use dd_ipc::protocol::{
 };
 use dd_ipc::transport::{Listener, Transport};
 use dd_renderer::{AudioInput, RenderSettings};
+use desktop::DesktopService;
 use render::RenderService;
 use serde_json::json;
 
@@ -90,7 +92,7 @@ struct Cli {
 /// The engine binary is the composition root: `dd-core` owns engine state and
 /// `dd-audio` owns capture. This type is the only place the two meet, so neither
 /// crate has to know about the other.
-struct AudioService {
+pub(crate) struct AudioService {
     runtime: Mutex<Option<AudioRuntime>>,
 }
 
@@ -172,7 +174,7 @@ impl AudioService {
     /// Frames younger than the staleness window are used as they are; a stopped
     /// capture or a removed device yields a silent snapshot with an age that the
     /// response treats as stale, so the image decays instead of freezing.
-    fn audio_input(&self) -> AudioInput {
+    pub(crate) fn audio_input(&self) -> AudioInput {
         let Ok(guard) = self.runtime.lock() else {
             return AudioInput::silent();
         };
@@ -231,19 +233,23 @@ fn run(cli: &Cli) -> Result<ExitCode, String> {
     let _diagnostics = dd_diagnostics::init(&options).map_err(|err| err.to_string())?;
 
     let engine = Engine::new();
-    let audio = AudioService::new();
+    let audio = Arc::new(AudioService::new());
     engine.start().map_err(|err| err.to_string())?;
 
     // Gate 2: the engine owns the wallpaper pipeline. A failure here must not stop
     // audio capture, so the engine keeps serving and every render command reports
     // the reason.
     let render = match RenderService::new(RenderSettings::default()) {
-        Ok(service) => Some(service),
+        Ok(service) => Some(Arc::new(service)),
         Err(err) => {
             eprintln!("wallpaper pipeline unavailable: {err}");
             None
         }
     };
+
+    // Gate 3: desktop hosting is opt-in. Nothing is placed behind the icons until a
+    // client asks, so starting the engine never changes the desktop by itself.
+    let desktop = Arc::new(DesktopService::new());
 
     let mut listener = dd_ipc::listener(&endpoint).map_err(|err| match err {
         IpcError::EndpointUnavailable(detail) => {
@@ -306,9 +312,19 @@ fn run(cli: &Cli) -> Result<ExitCode, String> {
         }
     }
 
-    let outcome = serve(&engine, &audio, render.as_ref(), listener.as_mut());
+    let outcome = serve(
+        &engine,
+        &audio,
+        render.as_ref(),
+        &desktop,
+        listener.as_mut(),
+    );
 
-    // Always attempt a clean stop, even if serving failed.
+    // Always attempt a clean stop, even if serving failed. The desktop is restored
+    // first so the user's wallpaper comes back before audio stops.
+    if let Err(err) = desktop.stop() {
+        tracing::warn!(target: "discodesk_engine", error = %err, "desktop host did not stop cleanly");
+    }
     audio.stop(&engine);
     if let Some(render) = render.as_ref() {
         render.shutdown();
@@ -340,8 +356,9 @@ fn default_endpoint() -> String {
 /// Accepts and serves connections until a client requests shutdown.
 fn serve(
     engine: &Engine,
-    audio: &AudioService,
-    render: Option<&RenderService>,
+    audio: &Arc<AudioService>,
+    render: Option<&Arc<RenderService>>,
+    desktop: &Arc<DesktopService>,
     listener: &mut dyn Listener,
 ) -> Result<(), IpcError> {
     loop {
@@ -355,7 +372,7 @@ fn serve(
             }
         };
 
-        match serve_connection(engine, audio, render, transport.as_mut()) {
+        match serve_connection(engine, audio, render, desktop, transport.as_mut()) {
             Ok(ConnectionOutcome::Shutdown) => return Ok(()),
             Ok(ConnectionOutcome::Closed) => {}
             Err(err) => {
@@ -379,8 +396,9 @@ enum ConnectionOutcome {
 /// Serves one connection.
 fn serve_connection(
     engine: &Engine,
-    audio: &AudioService,
-    render: Option<&RenderService>,
+    audio: &Arc<AudioService>,
+    render: Option<&Arc<RenderService>>,
+    desktop: &Arc<DesktopService>,
     transport: &mut dyn Transport,
 ) -> Result<ConnectionOutcome, IpcError> {
     loop {
@@ -447,6 +465,7 @@ fn serve_connection(
             engine,
             audio,
             render,
+            desktop,
             command,
             request.payload.as_ref(),
             request_id,
@@ -478,8 +497,9 @@ fn send_response(
 /// Returns the response and whether the engine should shut down afterwards.
 fn handle(
     engine: &Engine,
-    audio: &AudioService,
-    render: Option<&RenderService>,
+    audio: &Arc<AudioService>,
+    render: Option<&Arc<RenderService>>,
+    desktop: &Arc<DesktopService>,
     command: Command,
     payload: Option<&serde_json::Value>,
     request_id: u64,
@@ -660,6 +680,44 @@ fn handle(
             })
         }
 
+        Command::StartDesktopHost => {
+            // Hosting needs the wallpaper pipeline (for settings and cache) as well as
+            // audio; without it there is nothing to render.
+            let Some(render) = render else {
+                let payload = ErrorPayload::new(
+                    dd_ipc::ErrorCode::Internal,
+                    "the wallpaper pipeline is unavailable in this engine process",
+                );
+                return (ResponseEnvelope::err(request_id, &payload), false);
+            };
+            match desktop.start(Arc::clone(render), Arc::clone(audio)) {
+                Ok(()) => (
+                    ResponseEnvelope::ok(request_id, Some(desktop_status(desktop))),
+                    false,
+                ),
+                Err(err) => {
+                    let payload = ErrorPayload::new(dd_ipc::ErrorCode::Internal, err);
+                    (ResponseEnvelope::err(request_id, &payload), false)
+                }
+            }
+        }
+
+        Command::StopDesktopHost => match desktop.stop() {
+            Ok(()) => (
+                ResponseEnvelope::ok(request_id, Some(desktop_status(desktop))),
+                false,
+            ),
+            Err(err) => {
+                let payload = ErrorPayload::new(dd_ipc::ErrorCode::Internal, err);
+                (ResponseEnvelope::err(request_id, &payload), false)
+            }
+        },
+
+        Command::GetDesktopHostStatus => (
+            ResponseEnvelope::ok(request_id, Some(desktop_status(desktop))),
+            false,
+        ),
+
         Command::ShutdownEngine => {
             let body = json!({
                 "state": EngineState::Stopped.name(),
@@ -684,7 +742,7 @@ fn handle(
 /// Runs a render command, mapping the service's absence and its errors to
 /// structured protocol errors rather than a panic or an empty success.
 fn with_render(
-    render: Option<&RenderService>,
+    render: Option<&Arc<RenderService>>,
     request_id: u64,
     action: impl FnOnce(&RenderService) -> Result<serde_json::Value, String>,
 ) -> (ResponseEnvelope, bool) {
@@ -704,6 +762,18 @@ fn with_render(
             (ResponseEnvelope::err(request_id, &payload), false)
         }
     }
+}
+
+/// The desktop host status, plus a derived `visible` flag that is true only when a
+/// dedicated wallpaper layer is hosting at least one monitor.
+fn desktop_status(desktop: &DesktopService) -> serde_json::Value {
+    let status = desktop.status();
+    let mut body = serde_json::to_value(&status).unwrap_or_else(|_| json!({}));
+    body["visible"] =
+        json!(status.dedicated_layer && status.running && !status.monitors.is_empty());
+    body["threadRunning"] = json!(desktop.is_running());
+    body["hostingAvailable"] = json!(cfg!(windows));
+    body
 }
 
 fn invalid_argument(request_id: u64, message: &str) -> (ResponseEnvelope, bool) {
@@ -736,11 +806,18 @@ mod tests {
     fn every_command_has_a_defined_answer() {
         // Guards against a new `Command` variant silently falling through to
         // the catch-all without a gate mapping.
-        let audio = AudioService::new();
+        let audio = Arc::new(AudioService::new());
+        let desktop = Arc::new(DesktopService::new());
         for command in Command::all() {
+            // Starting the real host would put windows on the developer's desktop;
+            // that path is covered by the ignored integration test and the diagnostics.
+            if matches!(command, Command::StartDesktopHost) {
+                assert_eq!(command.name(), "StartDesktopHost");
+                continue;
+            }
             let engine = Engine::new();
             engine.start().expect("engine should start");
-            let (response, shutdown) = handle(&engine, &audio, None, *command, None, 7);
+            let (response, shutdown) = handle(&engine, &audio, None, &desktop, *command, None, 7);
             assert_eq!(response.request_id, 7);
             assert_eq!(response.version, PROTOCOL_VERSION);
             match command {
@@ -750,6 +827,8 @@ mod tests {
                 | Command::GetAudioTelemetry
                 | Command::StartAudio
                 | Command::StopAudio
+                | Command::StopDesktopHost
+                | Command::GetDesktopHostStatus
                 | Command::ShutdownEngine => assert!(response.is_ok(), "{command} should succeed"),
                 _ => assert!(!response.is_ok(), "{command} should be refused"),
             }
@@ -761,10 +840,12 @@ mod tests {
     fn status_reports_idle_ready() {
         let engine = Engine::new();
         engine.start().expect("start");
+        let desktop = Arc::new(DesktopService::new());
         let (response, _) = handle(
             &engine,
-            &AudioService::new(),
+            &Arc::new(AudioService::new()),
             None,
+            &desktop,
             Command::GetEngineStatus,
             None,
             1,
@@ -779,10 +860,12 @@ mod tests {
     #[test]
     fn capabilities_report_what_exists_and_what_does_not() {
         let engine = Engine::new();
+        let desktop = Arc::new(DesktopService::new());
         let (response, _) = handle(
             &engine,
-            &AudioService::new(),
+            &Arc::new(AudioService::new()),
             None,
+            &desktop,
             Command::GetPlatformCapabilities,
             None,
             2,
@@ -801,10 +884,12 @@ mod tests {
     #[test]
     fn deferred_commands_name_their_gate() {
         let engine = Engine::new();
+        let desktop = Arc::new(DesktopService::new());
         let (response, _) = handle(
             &engine,
-            &AudioService::new(),
+            &Arc::new(AudioService::new()),
             None,
+            &desktop,
             Command::GetAudioSources,
             None,
             3,

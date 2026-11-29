@@ -105,6 +105,12 @@ pub enum Command {
     GetRenderTelemetry,
     /// Ask for one preview frame rendered by the engine's GPU renderer (Gate 2).
     GetPreviewFrame,
+    /// Start hosting the animated wallpaper behind the desktop icons (Gate 3).
+    StartDesktopHost,
+    /// Stop desktop hosting and restore the normal desktop (Gate 3).
+    StopDesktopHost,
+    /// Ask for desktop host state, monitors and recovery events (Gate 3).
+    GetDesktopHostStatus,
     /// Ask the engine to shut down.
     ShutdownEngine,
 }
@@ -141,6 +147,9 @@ impl Command {
             Self::SetRenderSettings => "SetRenderSettings",
             Self::GetRenderTelemetry => "GetRenderTelemetry",
             Self::GetPreviewFrame => "GetPreviewFrame",
+            Self::StartDesktopHost => "StartDesktopHost",
+            Self::StopDesktopHost => "StopDesktopHost",
+            Self::GetDesktopHostStatus => "GetDesktopHostStatus",
             Self::ShutdownEngine => "ShutdownEngine",
         }
     }
@@ -175,6 +184,9 @@ impl Command {
             "SetRenderSettings" => Ok(Self::SetRenderSettings),
             "GetRenderTelemetry" => Ok(Self::GetRenderTelemetry),
             "GetPreviewFrame" => Ok(Self::GetPreviewFrame),
+            "StartDesktopHost" => Ok(Self::StartDesktopHost),
+            "StopDesktopHost" => Ok(Self::StopDesktopHost),
+            "GetDesktopHostStatus" => Ok(Self::GetDesktopHostStatus),
             "ShutdownEngine" => Ok(Self::ShutdownEngine),
             other => Err(IpcError::UnknownCommand(other.to_owned())),
         }
@@ -208,6 +220,9 @@ impl Command {
             Self::SetRenderSettings,
             Self::GetRenderTelemetry,
             Self::GetPreviewFrame,
+            Self::StartDesktopHost,
+            Self::StopDesktopHost,
+            Self::GetDesktopHostStatus,
             Self::ShutdownEngine,
         ]
     }
@@ -728,6 +743,9 @@ impl RequestEnvelope {
             | Command::AnalyzeWallpaper
             | Command::GetAnalysis
             | Command::GetRenderTelemetry
+            | Command::StartDesktopHost
+            | Command::StopDesktopHost
+            | Command::GetDesktopHostStatus
             | Command::ShutdownEngine => {
                 if self.payload.is_some() {
                     return Err(IpcError::InvalidArgument(format!(

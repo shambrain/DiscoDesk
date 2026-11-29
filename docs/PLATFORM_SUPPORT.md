@@ -106,7 +106,7 @@ per-app capture is forbidden by `AGENTS.md`.
 
 | Platform | Mechanism | Status |
 |---|---|---|
-| Windows | WorkerW / Progman shell integration | `not implemented` (Gate 3) |
+| Windows | `WorkerW` / `Progman` shell integration | `implemented, not composited on this host` (Gate 3) — see below |
 | macOS | AppKit window at `desktop` level | `not implemented` (Gate 7) |
 | Linux / KDE Plasma 6 | Native wallpaper plugin | `not implemented` (Gate 8) |
 | Linux / X11 | Dedicated desktop-window backend | `not implemented` (Gate 8) |
@@ -206,3 +206,23 @@ The user may have uncommitted local engine files not present in public main; che
 The CI workflow now uses the explicit `windows-2025-vs2026` runner label. GitHub's runner-images announcement states the `windows-2025` and `windows-latest` labels migrated to Visual Studio 2026 in June 2026; the explicit label pins the intended Visual Studio 2026 image. The lint job runs the same repository Visual Studio Doctor to require the MSVC compiler, linker, MSBuild, Windows SDK 10.0.26100.0, and Rust MSVC host before Cargo linting.
 
 Source: https://github.com/actions/runner-images/issues/14017
+
+### Windows hosting status (Gate 3)
+
+`dd-platform::desktop_host` implements discovery, host-window creation, message
+pumping and lifecycle flags; `dd-renderer::DesktopRenderer` presents the existing
+pipeline to one surface per monitor; the engine owns the thread. What was observed on
+the verified host (Windows 10 19045, one 3840x2160 display at 200 %, customised shell
+with PecoFence and Tauri toolbar/dock/window-manager):
+
+| Check | Result |
+|---|---|
+| Host window created, sized, destroyed | `verified` |
+| `0x052C` produces a wallpaper `WorkerW` | `failed` (before and after an Explorer restart) |
+| `Progman` child is composited | `failed` |
+| Top-level window below `Progman` is behind the icons | `failed` (it covers them) |
+| Desktop animation on this host | `unverified` — environment-blocked, reported as `dedicatedLayer: false` |
+
+This does **not** claim the technique fails on a standard shell; it records that this
+host cannot demonstrate it. A vanilla Windows 10/11 machine is required to close the
+criterion (`docs/GATE3_RESULTS.md`).

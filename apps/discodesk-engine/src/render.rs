@@ -203,12 +203,14 @@ impl RenderService {
         })
     }
 
-    /// The current settings. Test-only: production code reads the settings it just wrote.
+    /// The current settings.
+    ///
+    /// Read by the desktop host every frame, so it is a cheap clone under the same lock
+    /// that guards the preview renderer: one source of truth for the motion budget.
     ///
     /// # Errors
     ///
     /// Returns a message if the state lock is poisoned.
-    #[cfg(test)]
     pub fn settings(&self) -> Result<RenderSettings, String> {
         self.inner
             .lock()
@@ -840,6 +842,12 @@ impl RenderService {
         self.settings()
             .map(|settings| settings.motion_budget())
             .unwrap_or_default()
+    }
+
+    /// The motion settings the desktop host applies each frame.
+    #[must_use]
+    pub fn settings_snapshot(&self) -> RenderSettings {
+        self.settings().unwrap_or_default()
     }
 }
 

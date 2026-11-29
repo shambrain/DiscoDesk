@@ -12,6 +12,9 @@ Use this map to navigate without loading the entire architecture and research co
 - docs/AUDIO_PIPELINE.md - Gate 1 signal path, maths, real-time rules and measurements.
 - docs/IMAGE_PIPELINE.md - Gate 2 discovery, ingestion, analysis maps, cache format and what a cache hit really saves.
 - docs/RENDERING.md - Gate 2 renderer terms, motion budget, audio mapping, frame pacing, measurements and troubleshooting.
+- docs/research/WINDOWS_DESKTOP_HOSTING_RESEARCH.md - sourced findings, documented vs undocumented shell behaviour, risks.
+- docs/WINDOWS_DESKTOP_HOSTING.md - Gate 3 host placement, lifecycle, safety and what this machine showed.
+- docs/GATE3_PLAN.md and docs/GATE3_RESULTS.md - Gate 3 scope and the honest outcome.
 - docs/PLATFORM_SUPPORT.md - measured host baseline and per-platform capability status.
 
 ## Crate map (Gate 0)

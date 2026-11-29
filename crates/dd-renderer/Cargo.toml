@@ -17,6 +17,7 @@ bytemuck = { workspace = true }
 dd-analysis = { workspace = true }
 image = { workspace = true }
 pollster = { workspace = true }
+raw-window-handle = { workspace = true }
 serde = { workspace = true }
 thiserror = { workspace = true }
 wgpu = { workspace = true }

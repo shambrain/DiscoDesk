@@ -13,6 +13,9 @@ vi.mock('./api', () => ({
   selectWallpaper: vi.fn(),
   analyzeWallpaper: vi.fn(),
   saveRenderSettings: vi.fn(),
+  startDesktopHost: vi.fn(),
+  stopDesktopHost: vi.fn(),
+  fetchDesktopHostStatus: vi.fn(),
 }));
 
 import App from './App';
@@ -28,6 +31,9 @@ import {
   fetchWallpapers,
   saveRenderSettings,
   selectWallpaper,
+  startDesktopHost,
+  stopDesktopHost,
+  fetchDesktopHostStatus,
 } from './api';
 
 const mockedStatus = vi.mocked(fetchEngineStatus);
@@ -41,6 +47,9 @@ const mockedPreview = vi.mocked(fetchPreviewFrame);
 const mockedSelect = vi.mocked(selectWallpaper);
 const mockedAnalyze = vi.mocked(analyzeWallpaper);
 const mockedSaveSettings = vi.mocked(saveRenderSettings);
+const mockedHostStatus = vi.mocked(fetchDesktopHostStatus);
+const mockedHostStart = vi.mocked(startDesktopHost);
+const mockedHostStop = vi.mocked(stopDesktopHost);
 
 const audioPayload = {
   engineState: 'AudioActive',
@@ -123,6 +132,26 @@ const renderPayload = {
   audio: { silent: false, stale: false },
 };
 
+const hostPayload = {
+  running: true,
+  visible: true,
+  frames: 42,
+  error: null,
+  adapter: { name: 'AMD Radeon RX 6700 XT' },
+  monitors: [
+    {
+      monitorId: 'DISPLAY1',
+      path: 'C:\\pics\\a.jpg',
+      width: 3840,
+      height: 2160,
+      frames: 42,
+      alive: true,
+      dedicatedLayer: true,
+    },
+  ],
+  events: ['host windows created'],
+};
+
 const previewPayload = {
   image: 'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQ==',
   width: 1280,
@@ -144,6 +173,12 @@ beforeEach(() => {
   mockedSelect.mockReset();
   mockedAnalyze.mockReset();
   mockedSaveSettings.mockReset();
+  mockedHostStatus.mockReset();
+  mockedHostStart.mockReset();
+  mockedHostStop.mockReset();
+  mockedHostStatus.mockResolvedValue(hostPayload);
+  mockedHostStart.mockResolvedValue(hostPayload);
+  mockedHostStop.mockResolvedValue({ ...hostPayload, running: false, monitors: [] });
   mockedAudio.mockResolvedValue(audioPayload);
   mockedWallpapers.mockResolvedValue(wallpaperPayload);
   mockedAnalysis.mockResolvedValue(analysisPayload);

@@ -8,6 +8,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   defaultRenderSettings,
+  describeHost,
   describeAnalysis,
   describeControlError,
   describePreview,
@@ -185,6 +186,51 @@ describe('describePreview', () => {
 
   it('reports a missing payload as an error, not a blank image', () => {
     expect(describePreview(null).kind).toBe('error');
+  });
+});
+
+describe('describeHost', () => {
+  const hosting = {
+    running: true,
+    visible: true,
+    frames: 120,
+    adapter: { name: 'AMD Radeon RX 6700 XT' },
+    error: null,
+    monitors: [
+      { monitorId: 'M1', path: 'C:\\pics\\a.jpg', width: 3840, height: 2160, frames: 120, alive: true, dedicatedLayer: true },
+    ],
+    events: ['adapter: AMD Radeon RX 6700 XT', 'host windows created'],
+  };
+
+  it('reports hosting only when the shell composites a dedicated layer', () => {
+    const view = describeHost(hosting);
+    expect(view.kind).toBe('hosting');
+    expect(view.visible).toBe(true);
+    expect(view.monitors[0]?.shortPath).toBe('pics/a.jpg');
+    expect(view.monitors[0]?.frames).toBe(120);
+  });
+
+  it('does not claim hosting when the window exists but is not composited', () => {
+    const view = describeHost({
+      ...hosting,
+      visible: false,
+      monitors: [{ ...hosting.monitors[0], dedicatedLayer: false }],
+    });
+    expect(view.kind).toBe('degraded');
+    expect(view.label).toMatch(/not compositing/i);
+    expect(view.detail).toBeTruthy();
+  });
+
+  it('reports stopped and starting states honestly', () => {
+    expect(describeHost({ running: false, visible: false, monitors: [] }).kind).toBe('idle');
+    expect(describeHost({ running: true, visible: false, monitors: [] }).kind).toBe('starting');
+    expect(describeHost(null).kind).toBe('unavailable');
+  });
+
+  it('surfaces an engine error', () => {
+    const view = describeHost({ running: true, error: 'no monitor rectangle', monitors: [] });
+    expect(view.kind).toBe('error');
+    expect(view.detail).toBe('no monitor rectangle');
   });
 });
 

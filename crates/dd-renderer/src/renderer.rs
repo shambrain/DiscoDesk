@@ -78,6 +78,9 @@ pub enum RenderError {
     /// JPEG encoding failed.
     #[error("preview encoding failed: {0}")]
     Encode(String),
+    /// A desktop surface could not be created, configured or presented.
+    #[error("desktop surface failed: {0}")]
+    Surface(String),
 }
 
 impl RenderError {
@@ -94,6 +97,7 @@ impl RenderError {
             Self::TooLarge { .. } => "too_large",
             Self::Readback(_) => "readback",
             Self::Encode(_) => "encode",
+            Self::Surface(_) => "surface",
         }
     }
 
@@ -279,24 +283,22 @@ struct Target {
 
 /// The GPU renderer.
 pub struct Renderer {
+    instance: wgpu::Instance,
     device: wgpu::Device,
     queue: wgpu::Queue,
-    pipeline: wgpu::RenderPipeline,
-    bind_group_layout: wgpu::BindGroupLayout,
-    sampler: wgpu::Sampler,
+    wallpaper: crate::pipeline::WallpaperPipeline,
     uniforms: wgpu::Buffer,
     adapter: AdapterSummary,
+    adapter_handle: wgpu::Adapter,
     max_texture_dimension: u32,
     device_lost: Arc<AtomicBool>,
     device_lost_reason: Arc<Mutex<Option<String>>>,
+    gpu_error: Arc<AtomicBool>,
     target: Option<Target>,
     bind_group: Option<wgpu::BindGroup>,
     wallpaper_size: (u32, u32),
     maps_size: (u32, u32),
 }
-
-/// Raw shader source, compiled at runtime by wgpu.
-const SHADER: &str = include_str!("../shaders/wallpaper.wgsl");
 
 impl std::fmt::Debug for Renderer {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -324,6 +326,9 @@ impl Renderer {
     /// Returns [`RenderError::NoAdapter`] when neither attempt yields an adapter
     /// and [`RenderError::DeviceRequest`] when a device cannot be created from one.
     pub fn new() -> Result<Self, RenderError> {
+        // Headless instance: no display handle is needed to create a device, and adding
+        // one here was measured to stall adapter creation on this machine. The desktop
+        // path supplies the display handle when it creates its surface instead.
         let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
         descriptor.backends = wgpu::Backends::all();
         let instance = wgpu::Instance::new(descriptor);
@@ -365,6 +370,21 @@ impl Renderer {
 
         let device_lost = Arc::new(AtomicBool::new(false));
         let device_lost_reason = Arc::new(Mutex::new(None));
+        let gpu_error = Arc::new(AtomicBool::new(false));
+        {
+            // A validation error must not abort the process. With `panic = "abort"` the
+            // default wgpu handler would kill the engine, taking audio and IPC with it;
+            // instead the error is recorded and surfaced by `check_device`, which the
+            // callers already handle as recoverable.
+            let flag = Arc::clone(&gpu_error);
+            let reason = Arc::clone(&device_lost_reason);
+            device.on_uncaptured_error(Arc::new(move |error: wgpu::Error| {
+                flag.store(true, Ordering::SeqCst);
+                if let Ok(mut slot) = reason.lock() {
+                    *slot = Some(format!("gpu validation error: {error}"));
+                }
+            }));
+        }
         {
             let flag = Arc::clone(&device_lost);
             let reason = Arc::clone(&device_lost_reason);
@@ -376,109 +396,11 @@ impl Renderer {
             });
         }
 
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("wallpaper"),
-            source: wgpu::ShaderSource::Wgsl(SHADER.into()),
-        });
-
-        let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("wallpaper"),
-            entries: &[
-                wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 2,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 3,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 4,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
-            ],
-        });
-
-        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("wallpaper"),
-            bind_group_layouts: &[Some(&bind_group_layout)],
-            immediate_size: 0,
-        });
-
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("wallpaper"),
-            layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_main"),
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-                buffers: &[],
-            },
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleList,
-                ..wgpu::PrimitiveState::default()
-            },
-            depth_stencil: None,
-            multisample: wgpu::MultisampleState::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_main"),
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: wgpu::TextureFormat::Rgba8UnormSrgb,
-                    blend: None,
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            multiview_mask: None,
-            cache: None,
-        });
-
-        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("wallpaper"),
-            address_mode_u: wgpu::AddressMode::ClampToEdge,
-            address_mode_v: wgpu::AddressMode::ClampToEdge,
-            address_mode_w: wgpu::AddressMode::ClampToEdge,
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
-            mipmap_filter: wgpu::MipmapFilterMode::Nearest,
-            ..wgpu::SamplerDescriptor::default()
-        });
-
+        // The same pipeline the desktop host uses; only the target format differs.
+        let wallpaper = crate::pipeline::WallpaperPipeline::build(
+            &device,
+            wgpu::TextureFormat::Rgba8UnormSrgb,
+        )?;
         let uniforms = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("wallpaper-uniforms"),
             size: size_of::<Uniforms>() as u64,
@@ -501,21 +423,58 @@ impl Renderer {
         };
 
         Ok(Self {
+            instance,
             device,
             queue,
-            pipeline,
-            bind_group_layout,
-            sampler,
+            wallpaper,
             uniforms,
             adapter: summary,
+            adapter_handle: adapter,
             max_texture_dimension,
             device_lost,
             device_lost_reason,
+            gpu_error,
             target: None,
             bind_group: None,
             wallpaper_size: (0, 0),
             maps_size: (0, 0),
         })
+    }
+
+    /// The instance the device came from. The desktop host creates its surfaces from
+    /// the same instance so both rendering paths share one adapter.
+    #[must_use]
+    pub(crate) fn instance(&self) -> &wgpu::Instance {
+        &self.instance
+    }
+
+    /// The device, shared with the desktop surfaces.
+    #[must_use]
+    pub(crate) fn device(&self) -> &wgpu::Device {
+        &self.device
+    }
+
+    /// The queue, shared with the desktop surfaces.
+    #[must_use]
+    pub(crate) fn queue(&self) -> &wgpu::Queue {
+        &self.queue
+    }
+
+    /// The adapter, for surface capability queries.
+    #[must_use]
+    pub(crate) fn adapter_handle(&self) -> &wgpu::Adapter {
+        &self.adapter_handle
+    }
+
+    /// The adapter's texture dimension limit.
+    #[must_use]
+    pub(crate) fn max_texture_dimension(&self) -> u32 {
+        self.max_texture_dimension
+    }
+
+    /// Surfaces a lost or errored device, for the surface renderer to reuse.
+    pub(crate) fn check_gpu(&self) -> Result<(), RenderError> {
+        self.check_device()
     }
 
     /// The adapter in use.
@@ -610,42 +569,30 @@ impl Renderer {
             },
         );
 
-        let maps_a = self.create_map_texture("maps-a", &maps.maps_a, maps.width, maps.height);
-        let maps_b = self.create_map_texture("maps-b", &maps.maps_b, maps.width, maps.height);
+        let maps_a = create_map_texture(
+            &self.device,
+            &self.queue,
+            "maps-a",
+            &maps.maps_a,
+            maps.width,
+            maps.height,
+        );
+        let maps_b = create_map_texture(
+            &self.device,
+            &self.queue,
+            "maps-b",
+            &maps.maps_b,
+            maps.width,
+            maps.height,
+        );
 
-        let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("wallpaper"),
-            layout: &self.bind_group_layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: self.uniforms.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::Sampler(&self.sampler),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: wgpu::BindingResource::TextureView(
-                        &wallpaper.create_view(&wgpu::TextureViewDescriptor::default()),
-                    ),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: wgpu::BindingResource::TextureView(
-                        &maps_a.create_view(&wgpu::TextureViewDescriptor::default()),
-                    ),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 4,
-                    resource: wgpu::BindingResource::TextureView(
-                        &maps_b.create_view(&wgpu::TextureViewDescriptor::default()),
-                    ),
-                },
-            ],
-        });
-
+        let bind_group = self.wallpaper.bind_group(
+            &self.device,
+            &self.uniforms,
+            &wallpaper.create_view(&wgpu::TextureViewDescriptor::default()),
+            &maps_a.create_view(&wgpu::TextureViewDescriptor::default()),
+            &maps_b.create_view(&wgpu::TextureViewDescriptor::default()),
+        );
         self.wallpaper_size = (image.width, image.height);
         self.maps_size = (maps.width, maps.height);
         self.bind_group = Some(bind_group);
@@ -660,49 +607,6 @@ impl Renderer {
             height: image.height,
             texture_bytes: image.rgba.len() as u64,
         })
-    }
-
-    fn create_map_texture(
-        &self,
-        label: &str,
-        data: &[u8],
-        width: u32,
-        height: u32,
-    ) -> wgpu::Texture {
-        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
-            label: Some(label),
-            size: wgpu::Extent3d {
-                width,
-                height,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8Unorm,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[],
-        });
-        self.queue.write_texture(
-            wgpu::TexelCopyTextureInfo {
-                texture: &texture,
-                mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-            },
-            data,
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(width * BYTES_PER_PIXEL),
-                rows_per_image: Some(height),
-            },
-            wgpu::Extent3d {
-                width,
-                height,
-                depth_or_array_layers: 1,
-            },
-        );
-        texture
     }
 
     /// Renders one frame at `size` and reads it back.
@@ -780,7 +684,7 @@ impl Renderer {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            pass.set_pipeline(&self.pipeline);
+            pass.set_pipeline(&self.wallpaper.pipeline);
             pass.set_bind_group(0, bind_group, &[]);
             pass.draw(0..3, 0..1);
         }
@@ -877,6 +781,15 @@ impl Renderer {
 
     /// Surfaces a lost or errored device as an error the caller can act on.
     fn check_device(&self) -> Result<(), RenderError> {
+        if self.gpu_error.load(Ordering::SeqCst) {
+            let reason = self
+                .device_lost_reason
+                .lock()
+                .ok()
+                .and_then(|slot| slot.clone())
+                .unwrap_or_else(|| "no reason reported".to_owned());
+            return Err(RenderError::DeviceError(reason));
+        }
         if self.device_lost.load(Ordering::SeqCst) {
             let reason = self
                 .device_lost_reason
@@ -890,6 +803,53 @@ impl Renderer {
     }
 }
 
+/// Creates and fills one analysis-map texture.
+///
+/// Shared by the offscreen preview and the desktop surfaces: the packing and the
+/// upload layout must be identical or the parallax would differ between them.
+pub(crate) fn create_map_texture(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    label: &str,
+    data: &[u8],
+    width: u32,
+    height: u32,
+) -> wgpu::Texture {
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some(label),
+        size: wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    queue.write_texture(
+        wgpu::TexelCopyTextureInfo {
+            texture: &texture,
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        },
+        data,
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(width * BYTES_PER_PIXEL),
+            rows_per_image: Some(height),
+        },
+        wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+    );
+    texture
+}
 fn align(value: u32, alignment: u32) -> u32 {
     value.div_ceil(alignment) * alignment
 }
@@ -897,7 +857,7 @@ fn align(value: u32, alignment: u32) -> u32 {
 /// The uniform block. Five `vec4`s: 80 bytes, aligned as WGSL requires.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
-struct Uniforms {
+pub(crate) struct Uniforms {
     resolution: [f32; 4],
     motion: [f32; 4],
     audio_low: [f32; 4],
@@ -906,7 +866,7 @@ struct Uniforms {
 }
 
 impl Uniforms {
-    fn new(
+    pub(crate) fn new(
         width: u32,
         height: u32,
         time_seconds: f32,

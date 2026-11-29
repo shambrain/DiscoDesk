@@ -10,6 +10,9 @@
 pub mod wallpaper;
 
 #[cfg(windows)]
+pub mod desktop_host;
+
+#[cfg(windows)]
 mod windows;
 
 pub use wallpaper::{

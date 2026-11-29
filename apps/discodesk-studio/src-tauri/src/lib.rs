@@ -70,6 +70,9 @@ pub fn run() {
             commands::set_render_settings,
             commands::render_telemetry,
             commands::preview_frame,
+            commands::start_desktop_host,
+            commands::stop_desktop_host,
+            commands::desktop_host_status,
             commands::engine_endpoint,
             commands::engine_disconnect
         ])

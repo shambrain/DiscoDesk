@@ -529,3 +529,88 @@ body {
   opacity: 0.55;
   cursor: not-allowed;
 }
+/* ---------------------------------------------------------------------------
+   Desktop host
+   --------------------------------------------------------------------------- */
+
+.host {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.host__head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.host__title {
+  margin: 0;
+  font-size: 0.95rem;
+  font-weight: 600;
+}
+
+.host__state {
+  font-size: 0.8125rem;
+  color: var(--text-muted);
+}
+
+.host[data-kind='hosting'] .host__state {
+  color: var(--ok);
+}
+
+.host[data-kind='degraded'] .host__state {
+  color: var(--warn);
+}
+
+.host[data-kind='error'] .host__state {
+  color: var(--error);
+}
+
+.host__detail {
+  margin: 0;
+  font-size: 0.8125rem;
+  color: var(--text-muted);
+}
+
+.host__monitors {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.host__monitor {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 4px 12px;
+  font-size: 0.8125rem;
+}
+
+.host__monitor-meta {
+  color: var(--text-muted);
+}
+
+.host__events summary {
+  font-size: 0.8125rem;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.host__events ul {
+  list-style: none;
+  margin: 6px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  color: var(--text-muted);
+}

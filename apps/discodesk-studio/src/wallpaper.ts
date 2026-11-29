@@ -386,3 +386,115 @@ export function describeControlError(error: unknown): string {
   }
   return typeof error === 'string' ? error : 'the engine did not accept the change';
 }
+
+export interface HostMonitorView {
+  id: string;
+  path?: string;
+  shortPath?: string;
+  width: number;
+  height: number;
+  frames: number;
+  alive: boolean;
+  dedicatedLayer: boolean;
+}
+
+export interface HostView {
+  kind: 'idle' | 'starting' | 'hosting' | 'degraded' | 'error' | 'unavailable';
+  label: string;
+  detail?: string;
+  running: boolean;
+  /** True only when the shell is compositing a dedicated wallpaper layer. */
+  visible: boolean;
+  adapterName?: string;
+  frames: number;
+  monitors: HostMonitorView[];
+  events: string[];
+}
+
+const HOST_IDLE: HostView = {
+  kind: 'idle',
+  label: 'Desktop animation off',
+  running: false,
+  visible: false,
+  frames: 0,
+  monitors: [],
+  events: [],
+};
+
+export function describeHost(raw: unknown): HostView {
+  if (!isRecord(raw)) {
+    return { ...HOST_IDLE, kind: 'unavailable', label: 'Desktop host unavailable', detail: 'the engine returned no host status' };
+  }
+  const running = readBoolean(raw, 'running') === true;
+  const visible = readBoolean(raw, 'visible') === true;
+  const adapter = isRecord(raw.adapter) ? readString(raw.adapter, 'name') ?? undefined : undefined;
+  const error = readString(raw, 'error') ?? undefined;
+  const monitors: HostMonitorView[] = [];
+  if (Array.isArray(raw.monitors)) {
+    for (const entry of raw.monitors) {
+      if (!isRecord(entry)) {
+        continue;
+      }
+      const id = readString(entry, 'monitorId');
+      if (id === null) {
+        continue;
+      }
+      const path = readString(entry, 'path') ?? undefined;
+      monitors.push({
+        id,
+        path,
+        shortPath: path === undefined ? undefined : shortenPath(path),
+        width: readNumber(entry, 'width') ?? 0,
+        height: readNumber(entry, 'height') ?? 0,
+        frames: readNumber(entry, 'frames') ?? 0,
+        alive: readBoolean(entry, 'alive') === true,
+        dedicatedLayer: readBoolean(entry, 'dedicatedLayer') === true,
+      });
+    }
+  }
+  const events = Array.isArray(raw.events)
+    ? raw.events.filter((event): event is string => typeof event === 'string')
+    : [];
+
+  if (!running) {
+    return {
+      ...HOST_IDLE,
+      kind: 'idle',
+      label: error === undefined ? 'Desktop animation off' : 'Desktop host stopped',
+      detail: error,
+      monitors,
+      events,
+      adapterName: adapter,
+    };
+  }
+  if (error !== undefined) {
+    return { kind: 'error', label: 'Desktop host error', detail: error, running, visible, adapterName: adapter, frames: 0, monitors, events };
+  }
+  if (monitors.length === 0) {
+    return { kind: 'starting', label: 'Desktop host starting', running, visible, adapterName: adapter, frames: 0, monitors, events };
+  }
+  if (!visible) {
+    return {
+      kind: 'degraded',
+      label: 'Host window created, shell is not compositing it',
+      detail:
+        'This desktop does not expose the wallpaper layer the host attaches to, so the animated image stays inside the Studio preview.',
+      running,
+      visible,
+      adapterName: adapter,
+      frames: readNumber(raw, 'frames') ?? 0,
+      monitors,
+      events,
+    };
+  }
+  return {
+    kind: 'hosting',
+    label: `Animating ${monitors.length} display${monitors.length === 1 ? '' : 's'}`,
+    running,
+    visible,
+    adapterName: adapter,
+    frames: readNumber(raw, 'frames') ?? 0,
+    monitors,
+    events,
+  };
+}

@@ -600,3 +600,70 @@ Through `discodesk-telemetry --reduced-motion/--motion` against the live engine:
 | Visual Studio build/debug integration intact | **Met for build; debugger session still awaits a human** |
 | Documentation and execution-state updated | **Met** |
 | No wallpaper, private data or diagnostics committed | **Met** — diagnostics under `%TEMP%`, wallpaper untouched |
+---
+
+## 10. Gate 3 — Windows desktop hosting
+
+**Status: implemented, integrated, and not composited by this machine's shell.**
+Evidence: `docs/GATE3_RESULTS.md`; architecture: `docs/ADR/0015`; research:
+`docs/research/WINDOWS_DESKTOP_HOSTING_RESEARCH.md`.
+
+### 10.1 What exists
+
+| Path | Contents | Evidence |
+|---|---|---|
+| `crates/dd-platform/src/desktop_host.rs` | Shell discovery with validation and fallback, host window, message pump, lifecycle flags, DPI awareness | 20 tests; **HARDWARE-TESTED** window creation |
+| `crates/dd-renderer/src/{pipeline,surface}.rs` | One shared pipeline; per-monitor swap chains on one device | 38 tests; surface API guards |
+| `apps/discodesk-engine/src/desktop.rs` | Host thread, monitor sessions, paced rendering, parent checks, rate-limited rehost, wallpaper digest monitoring | status/monitor/event tests |
+| IPC + Studio | `StartDesktopHost`, `StopDesktopHost`, `GetDesktopHostStatus`; panel with start/stop, per-monitor state and events | protocol tests; 59 frontend tests |
+| `scripts/gate3-diagnostic.ps1` | Baseline/hosting/after screenshots, hashes, start/stop, report | runnable |
+
+### 10.2 Measured on this machine
+
+| Observation | Result |
+|---|---|
+| Display | 3840×2160 at 200 %, one attached display |
+| Host window | created, full size, `IsWindowVisible`, parent alive, destroyed cleanly |
+| `0x052C` | returns success with `wParam` 0 and 0xD, before and after an Explorer restart |
+| Dedicated `WorkerW` layer | **does not exist** on this shell |
+| Child of `Progman` | created, not composited |
+| Top-level window below `Progman` / at `HWND_BOTTOM` | composited, **covers the icons** |
+| Shell customisation | `PecoFence` fences, `Seelen UI` dock/toolbar, `Windhawk` |
+| With that shell stopped and Explorer restarted (standard shell) | same result: no `WorkerW` |
+| With desktop icons shown (`HideIcons` 1 → 0) and Explorer restarted | icons returned; still no `WorkerW` |
+| Child of `SHELLDLL_DefView`, below the icon list | not composited |
+| A real host session | device created, 3440×1440 surface, 4124×2626 wallpaper in 2 ms, frames presenting |
+
+Two engine defects were found and fixed in the process: the desktop surface's
+`Bgra8UnormSrgb` target rejected the offscreen pipeline (each view now builds the same
+pipeline for its own format), and an uncaptured wgpu validation error aborted the entire
+engine under `panic = "abort"` (the device now records it and `check_device` surfaces it).
+
+**Conclusion:** the criterion "the actual Windows desktop displays the animated wallpaper"
+is **NOT-VERIFIED** here and is recorded as environment-blocked. No desktop-hosting
+performance numbers exist for the same reason.
+
+### 10.3 Deliberately not claimed
+
+- Desktop animation on this machine.
+- Multi-monitor hosting, Explorer-restart recovery and wallpaper-change reload on real
+  hardware (implemented, not exercised).
+- Fullscreen/battery/sleep suspension, GPU timings and a soak test (not implemented).
+- Cross-process host isolation (recommended by the documented DPI reset; not done).
+
+### 10.4 Gate 3 acceptance
+
+| Criterion | Status |
+|---|---|
+| Gates 0–2 intact | **Met** — their tests pass |
+| Host subsystem, surfaces, orchestration | **Met** — IMPLEMENTED, AUTOMATED-TESTED |
+| Studio controls and honest status | **Met** — AUTOMATED-TESTED |
+| Desktop displays the animation | **NOT-VERIFIED / BLOCKED-ENVIRONMENT** |
+| Audio drives desktop movement | **NOT-VERIFIED** (depends on the above) |
+| Desktop interaction preserved | **Met by construction** (child below the icon view, `HTTRANSPARENT`, no topmost); not visually confirmed |
+| Studio closes without stopping playback | **Met by architecture** (host lives in the engine); not visually confirmed |
+| Engine shutdown/restart | **Met** — stop joins the host thread; not visually confirmed |
+| Wallpaper files/configuration unchanged | **Met** — read-only APIs only; a test and the diagnostic verify hashes |
+| Reduced motion / motion off | **Met for the preview** (measured); the host uses the same budget |
+| Performance measured | **Only Gate 2 numbers**; hosting NOT-VERIFIED |
+| CI and CodeQL | **See the completion report** |

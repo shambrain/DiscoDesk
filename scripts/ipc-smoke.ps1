@@ -254,6 +254,16 @@ try {
     Assert-True -Condition ($null -eq $audioStop.Json.error) -What 'StopAudio succeeds'
     Assert-Equal -Actual $audioStop.Json.result.audio.state -Expected 'Stopped' -What 'StopAudio reports Stopped'
 
+    # 8c. Gate 3 desktop host status exists, is idle unless asked, and never claims
+    #     visibility when nothing is hosting.
+    Write-Frame -Stream $pipe -Version $protocolVersion `
+        -Json '{"version":1,"request_id":23,"command":"GetDesktopHostStatus"}'
+    $hostStatus = Read-Frame -Stream $pipe
+    Assert-True -Condition ($null -eq $hostStatus.Json.error) -What 'GetDesktopHostStatus succeeds'
+    Assert-Equal -Actual $hostStatus.Json.result.running -Expected $false -What 'desktop host is not running unless asked'
+    Assert-Equal -Actual $hostStatus.Json.result.visible -Expected $false -What 'desktop host does not claim visibility when idle'
+    Assert-Equal -Actual $hostStatus.Json.result.hostingAvailable -Expected $true -What 'desktop hosting is reported as available on Windows'
+
     # 9. An unknown command must be rejected, not defaulted.
     Write-Frame -Stream $pipe -Version $protocolVersion `
         -Json '{"version":1,"request_id":4,"command":"NoSuchCommand"}'

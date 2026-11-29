@@ -11,23 +11,28 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   analyzeWallpaper,
+  fetchDesktopHostStatus,
   fetchPreviewFrame,
   fetchRenderTelemetry,
   fetchWallpaperAnalysis,
   fetchWallpapers,
   saveRenderSettings,
   selectWallpaper,
+  startDesktopHost,
+  stopDesktopHost,
 } from './api';
 import {
   cacheLabel,
   defaultRenderSettings,
   describeAnalysis,
   describeControlError,
+  describeHost,
   describePreview,
   describeRender,
   describeWallpapers,
   FRAME_RATE_CHOICES,
   type AnalysisView,
+  type HostView,
   type PreviewView,
   type RenderSettings,
   type RenderView,
@@ -69,6 +74,16 @@ const initialRender: RenderView = {
 
 const initialPreview: PreviewView = { kind: 'none' };
 
+const initialHost: HostView = {
+  kind: 'idle',
+  label: 'Desktop animation off',
+  running: false,
+  visible: false,
+  frames: 0,
+  monitors: [],
+  events: [],
+};
+
 function percent(value: number | undefined): string {
   return value === undefined ? '—' : `${Math.round(value * 100)}%`;
 }
@@ -78,6 +93,7 @@ export default function WallpaperPanel(): React.JSX.Element {
   const [analysis, setAnalysis] = useState<AnalysisView>(initialAnalysis);
   const [render, setRender] = useState<RenderView>(initialRender);
   const [preview, setPreview] = useState<PreviewView>(initialPreview);
+  const [host, setHost] = useState<HostView>(initialHost);
   const [settings, setSettings] = useState<RenderSettings>(defaultRenderSettings);
   const [controlError, setControlError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -95,10 +111,11 @@ export default function WallpaperPanel(): React.JSX.Element {
     }
     slowInFlight.current = true;
     try {
-      const [wallpaperRaw, analysisRaw, renderRaw] = await Promise.all([
+      const [wallpaperRaw, analysisRaw, renderRaw, hostRaw] = await Promise.all([
         fetchWallpapers(),
         fetchWallpaperAnalysis(),
         fetchRenderTelemetry(),
+        fetchDesktopHostStatus(),
       ]);
       if (cancelled()) {
         return;
@@ -106,6 +123,7 @@ export default function WallpaperPanel(): React.JSX.Element {
       setWallpapers(describeWallpapers(wallpaperRaw));
       setAnalysis(describeAnalysis(analysisRaw));
       setRender(describeRender(renderRaw));
+      setHost(describeHost(hostRaw));
     } catch (error) {
       if (!cancelled()) {
         setControlError(describeControlError(error));
@@ -193,12 +211,14 @@ export default function WallpaperPanel(): React.JSX.Element {
     try {
       await action();
       setControlError(null);
-      const [wallpaperRaw, analysisRaw] = await Promise.all([
+      const [wallpaperRaw, analysisRaw, hostRaw] = await Promise.all([
         fetchWallpapers(),
         fetchWallpaperAnalysis(),
+        fetchDesktopHostStatus(),
       ]);
       setWallpapers(describeWallpapers(wallpaperRaw));
       setAnalysis(describeAnalysis(analysisRaw));
+      setHost(describeHost(hostRaw));
     } catch (error) {
       setControlError(describeControlError(error));
     } finally {
@@ -432,6 +452,58 @@ export default function WallpaperPanel(): React.JSX.Element {
         >
           Restore defaults
         </button>
+      </div>
+
+      <div className="host" data-kind={host.kind}>
+        <div className="host__head">
+          <h3 className="host__title">Desktop</h3>
+          <span className="host__state">{host.label}</span>
+        </div>
+        {host.detail ? <p className="host__detail">{host.detail}</p> : null}
+        {host.monitors.length > 0 ? (
+          <ul className="host__monitors">
+            {host.monitors.map((monitor) => (
+              <li key={monitor.id} className="host__monitor">
+                <span className="mono">{monitor.shortPath ?? '(no image)'}</span>
+                <span className="host__monitor-meta">
+                  {monitor.width}×{monitor.height} · {monitor.frames} frames
+                  {monitor.alive ? '' : ' · window gone'}
+                  {monitor.dedicatedLayer ? '' : ' · not on a wallpaper layer'}
+                </span>
+              </li>
+            ))}
+          </ul>
+        ) : null}
+        <div className="controls">
+          <button
+            type="button"
+            className="button"
+            disabled={busy || host.running}
+            onClick={() => void runControl(() => startDesktopHost())}
+          >
+            Start desktop animation
+          </button>
+          <button
+            type="button"
+            className="button button--quiet"
+            disabled={busy || !host.running}
+            onClick={() => void runControl(() => stopDesktopHost())}
+          >
+            Stop
+          </button>
+        </div>
+        {host.events.length > 0 ? (
+          <details className="host__events">
+            <summary>Host events</summary>
+            <ul>
+              {host.events.slice(-8).map((event, index) => (
+                <li key={`${index}-${event}`} className="mono">
+                  {event}
+                </li>
+              ))}
+            </ul>
+          </details>
+        ) : null}
       </div>
 
       {analysis.detail && analysis.kind === 'failed' ? (

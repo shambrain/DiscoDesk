@@ -43,10 +43,13 @@
 
 pub mod audio;
 pub mod maps;
+mod pipeline;
 pub mod renderer;
 pub mod settings;
+pub mod surface;
 
 pub use audio::{AudioInput, Band, STALE_AFTER_MS, VisualResponse};
 pub use maps::RenderMaps;
 pub use renderer::{AdapterSummary, Frame, RenderError, Renderer, SourceImage, UploadStats};
 pub use settings::{FRAME_RATE_CHOICES, MotionBudget, Quality, RenderSettings};
+pub use surface::{DesktopRenderer, DesktopView};

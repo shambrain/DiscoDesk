@@ -750,6 +750,7 @@ dependencies = [
  "dd-analysis",
  "image",
  "pollster",
+ "raw-window-handle",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -841,6 +842,7 @@ dependencies = [
  "dd-platform",
  "dd-renderer",
  "image",
+ "serde",
  "serde_json",
  "tracing",
 ]

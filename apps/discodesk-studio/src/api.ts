@@ -55,6 +55,21 @@ export async function fetchPreviewFrame(quality?: number): Promise<unknown> {
   return invoke<unknown>('preview_frame', { quality });
 }
 
+/** Asks the engine to start hosting the wallpaper behind the desktop icons. */
+export async function startDesktopHost(): Promise<unknown> {
+  return invoke<unknown>('start_desktop_host');
+}
+
+/** Asks the engine to stop desktop hosting. */
+export async function stopDesktopHost(): Promise<unknown> {
+  return invoke<unknown>('stop_desktop_host');
+}
+
+/** Asks the Rust side for the desktop host status. */
+export async function fetchDesktopHostStatus(): Promise<unknown> {
+  return invoke<unknown>('desktop_host_status');
+}
+
 /** Asks the Rust side for the endpoint it is using (diagnostics only). */
 export async function fetchEndpoint(): Promise<string> {
   return invoke<string>('engine_endpoint');

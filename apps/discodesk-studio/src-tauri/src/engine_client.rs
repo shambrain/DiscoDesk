@@ -394,6 +394,33 @@ impl<C: Connector> EngineClient<C> {
         )
     }
 
+    /// Starts desktop hosting.
+    ///
+    /// # Errors
+    ///
+    /// Returns the transport or protocol error from the exchange.
+    pub fn start_desktop_host(&self) -> Result<serde_json::Value, IpcError> {
+        self.request_result(Command::StartDesktopHost, None)
+    }
+
+    /// Stops desktop hosting and restores the normal desktop.
+    ///
+    /// # Errors
+    ///
+    /// Returns the transport or protocol error from the exchange.
+    pub fn stop_desktop_host(&self) -> Result<serde_json::Value, IpcError> {
+        self.request_result(Command::StopDesktopHost, None)
+    }
+
+    /// Desktop host status, monitors and recovery events.
+    ///
+    /// # Errors
+    ///
+    /// Returns the transport or protocol error from the exchange.
+    pub fn desktop_host_status(&self) -> Result<serde_json::Value, IpcError> {
+        self.request_result(Command::GetDesktopHostStatus, None)
+    }
+
     /// Asks the engine for its status and classifies the outcome.
     #[must_use]
     pub fn status(&self) -> EngineView {

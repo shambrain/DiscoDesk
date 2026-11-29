@@ -188,6 +188,50 @@ pub async fn preview_frame(
     .await
 }
 
+/// Starts hosting the animated wallpaper behind the desktop icons.
+///
+/// # Errors
+///
+/// Returns an error string when the exchange fails. A host that could not place a
+/// window is still a successful command: the status says why.
+#[tauri::command]
+pub async fn start_desktop_host(
+    state: State<'_, StudioState>,
+) -> Result<serde_json::Value, String> {
+    blocking(&state, |client| {
+        client.start_desktop_host().map_err(|err| err.to_string())
+    })
+    .await
+}
+
+/// Stops desktop hosting.
+///
+/// # Errors
+///
+/// Returns an error string when the exchange fails.
+#[tauri::command]
+pub async fn stop_desktop_host(state: State<'_, StudioState>) -> Result<serde_json::Value, String> {
+    blocking(&state, |client| {
+        client.stop_desktop_host().map_err(|err| err.to_string())
+    })
+    .await
+}
+
+/// Desktop host status.
+///
+/// # Errors
+///
+/// Returns an error string when the exchange fails.
+#[tauri::command]
+pub async fn desktop_host_status(
+    state: State<'_, StudioState>,
+) -> Result<serde_json::Value, String> {
+    blocking(&state, |client| {
+        client.desktop_host_status().map_err(|err| err.to_string())
+    })
+    .await
+}
+
 /// Returns the endpoint the Studio is configured to use, for diagnostics.
 #[tauri::command]
 #[must_use]

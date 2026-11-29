@@ -100,6 +100,18 @@ struct Cli {
     /// Turn reduced motion on or off in the engine, then print the render telemetry.
     #[arg(long, value_name = "on|off")]
     reduced_motion: Option<String>,
+
+    /// Print the desktop host status and exit.
+    #[arg(long)]
+    host_status: bool,
+
+    /// Start desktop hosting, print the status, then exit.
+    #[arg(long)]
+    host_start: bool,
+
+    /// Stop desktop hosting, print the status, then exit.
+    #[arg(long)]
+    host_stop: bool,
 }
 
 fn main() -> ExitCode {
@@ -134,6 +146,19 @@ fn run(cli: &Cli, endpoint: &str) -> Result<ExitCode, String> {
     }
 
     let mut request_id = 10_u64;
+
+    if cli.host_start || cli.host_stop || cli.host_status {
+        let command = if cli.host_start {
+            "StartDesktopHost"
+        } else if cli.host_stop {
+            "StopDesktopHost"
+        } else {
+            "GetDesktopHostStatus"
+        };
+        let response = request(transport.as_mut(), request_id, command, None)?;
+        print_response(cli.json, &response);
+        return Ok(ExitCode::SUCCESS);
+    }
 
     if cli.motion.is_some() || cli.reduced_motion.is_some() {
         let telemetry = request(transport.as_mut(), request_id, "GetRenderTelemetry", None)?;

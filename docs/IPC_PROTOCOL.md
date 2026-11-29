@@ -215,6 +215,9 @@ Names are part of the protocol and must not change within a version.
 | `SetRenderSettings` | see §6.3 | **Implemented (Gate 2)**: all values finite and `0..=1`; fps one of 15/24/30/60 |
 | `GetRenderTelemetry` | — | **Implemented (Gate 2)**: adapter, timings, motion budget, audio state |
 | `GetPreviewFrame` | `{quality?}` | **Implemented (Gate 2)**: one engine-rendered JPEG, see §6.3 |
+| `StartDesktopHost` | — | **Implemented (Gate 3)**: hosts the wallpaper behind the desktop icons; opt-in |
+| `StopDesktopHost` | — | **Implemented (Gate 3)**: stops hosting and restores the normal desktop |
+| `GetDesktopHostStatus` | — | **Implemented (Gate 3)**: running, monitors, frames, `visible`, events |
 | `ShutdownEngine` | — | **Implemented**: replies, then stops the listener and exits `0` |
 | `GetAudioSources` | — | Refused: Gate 6 (per-application capture) |
 | `SetAudioSource` | `{mode, source_id?}` | Refused: Gate 6 |
@@ -359,6 +362,41 @@ frame interval had not elapsed, so the previous frame was returned instead of
 rendering again. The encoded frame is capped at 640 KiB (inside the 1 MiB frame
 limit); if quality 55 still exceeds it, the command fails with an explicit error
 rather than truncating the image.
+
+### 6.4 Desktop host status (Gate 3)
+
+`StartDesktopHost`, `StopDesktopHost` and `GetDesktopHostStatus` return the same object:
+
+```json
+{
+  "running": true,
+  "visible": false,
+  "threadRunning": true,
+  "hostingAvailable": true,
+  "uptimeMs": 5400,
+  "frames": 0,
+  "adapter": { "name": "AMD Radeon RX 6700 XT", "backend": "Dx12" },
+  "monitors": [
+    {
+      "monitorId": "\\\\?\\DISPLAY#...",
+      "path": "C:\\Users\\...\\a.jpg",
+      "width": 3840, "height": 2160, "frames": 0,
+      "alive": true,
+      "dedicatedLayer": false,
+      "error": null
+    }
+  ],
+  "dedicatedLayer": false,
+  "error": null,
+  "events": ["adapter: AMD Radeon RX 6700 XT", "host windows created"]
+}
+```
+
+`visible` is true only when at least one monitor is hosted on a **dedicated wallpaper
+layer** and the host is running. `dedicatedLayer` reports whether the shell exposed the
+`WorkerW` layer the host attaches to; when false the window exists but the shell is not
+compositing it, and no client may describe the desktop as animated. See
+`docs/WINDOWS_DESKTOP_HOSTING.md` §6.
 ### 6.1 Capability reporting is honest
 
 `GetPlatformCapabilities` at Gate 0 reports `probed: false` and `"unknown"` for
