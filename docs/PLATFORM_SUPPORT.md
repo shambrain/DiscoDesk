@@ -106,7 +106,7 @@ per-app capture is forbidden by `AGENTS.md`.
 
 | Platform | Mechanism | Status |
 |---|---|---|
-| Windows | `WorkerW` / `Progman` shell integration | `implemented, not composited on this host` (Gate 3) — see below |
+| Windows | `WorkerW` / `Progman` shell integration | `implemented and visually verified` (Gate 3) - see below |
 | macOS | AppKit window at `desktop` level | `not implemented` (Gate 7) |
 | Linux / KDE Plasma 6 | Native wallpaper plugin | `not implemented` (Gate 8) |
 | Linux / X11 | Dedicated desktop-window backend | `not implemented` (Gate 8) |
@@ -211,18 +211,20 @@ Source: https://github.com/actions/runner-images/issues/14017
 
 `dd-platform::desktop_host` implements discovery, host-window creation, message
 pumping and lifecycle flags; `dd-renderer::DesktopRenderer` presents the existing
-pipeline to one surface per monitor; the engine owns the thread. What was observed on
-the verified host (Windows 10 19045, one 3840x2160 display at 200 %, customised shell
-with PecoFence and Tauri toolbar/dock/window-manager):
+pipeline to one surface per monitor; the engine owns the thread. What was measured on
+the verified host (Windows 10 Pro 19045.7846, one 3440x1440 display at 150 %, customised
+shell with PecoFence, Seelen UI and Windhawk running):
 
 | Check | Result |
 |---|---|
 | Host window created, sized, destroyed | `verified` |
-| `0x052C` produces a wallpaper `WorkerW` | `failed` (before and after an Explorer restart) |
-| `Progman` child is composited | `failed` |
-| Top-level window below `Progman` is behind the icons | `failed` (it covers them) |
-| Desktop animation on this host | `unverified` — environment-blocked, reported as `dedicatedLayer: false` |
+| `0x052C` `(0xD, 1)` produces the wallpaper `WorkerW` | `verified` (the other pairs are accepted and ignored) |
+| Host child of that `WorkerW` is composited | `verified` (nine desktop points matched the source image, delta 0) |
+| Icons draw over the host | `verified` (owner-authorised capture, then `HideIcons` restored) |
+| Real system audio drives the render | `verified` (WASAPI loopback band matrix; brightness tracks bass/energy) |
+| Frame cost | 0.64-0.73 ms per render+present, `occluded: 0` |
 
-This does **not** claim the technique fails on a standard shell; it records that this
-host cannot demonstrate it. A vanilla Windows 10/11 machine is required to close the
-criterion (`docs/GATE3_RESULTS.md`).
+The first pass on this machine misread `WS_EX_NOACTIVATE` as `WS_EX_LAYERED` and never
+called `Queue::present`, so it concluded that the shell could not composite the host.
+Both mistakes and their measurements are in `docs/GATE3_ROOT_CAUSE.md`; per-criterion
+evidence is in `docs/GATE3_RESULTS.md`.

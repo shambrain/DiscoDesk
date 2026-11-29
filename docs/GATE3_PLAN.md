@@ -3,9 +3,11 @@
 **Gate:** 3 — Windows desktop hosting, integration and production runtime.
 **Baseline:** `a5bbef7` (Gate 2 released).
 
-This file records the plan *and* the outcome together, because Gate 3 did not complete
-every acceptance criterion on the machine it was built on. Per-criterion evidence is in
-`docs/GATE3_RESULTS.md`; architecture is in `docs/ADR/0015`.
+This file records the plan *and* the outcome together. The first pass closed with Gate 3
+partly blocked by a misdiagnosis; the follow-up fixed the swap-chain present and the
+placement analysis, and every acceptance criterion is now met on this machine.
+Per-criterion evidence is in `docs/GATE3_RESULTS.md`; architecture is in
+`docs/ADR/0015`.
 
 ## Scope
 

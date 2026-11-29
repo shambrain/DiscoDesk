@@ -5,6 +5,12 @@
 - **Deciders:** discodesk-lead, systems-architect, platform-engineer, graphics-engineer
 - **Gate:** 3
 
+> **Update 2026-11-29 (later):** the host now composites on the measured machine. The first
+> pass misread `WS_EX_NOACTIVATE` (0x08000000) as `WS_EX_LAYERED` (0x00080000) and never
+> called `Queue::present`, so it recorded a placement change and an environment block that
+> were not real. The decisions below stand; the "not composited" wording in decision 2 is
+> historical. Measured evidence: `docs/GATE3_ROOT_CAUSE.md` and `docs/GATE3_RESULTS.md`.
+
 ## Context
 
 Gate 2 renders offscreen and shows the result in the Studio. Gate 3 must put the same

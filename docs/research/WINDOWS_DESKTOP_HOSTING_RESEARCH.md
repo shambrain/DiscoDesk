@@ -171,6 +171,13 @@ obligation. No Lively code, constants or struct layouts are used in DiscoDesk.
 The research predicts shell variance; this machine demonstrates it. Observed with
 `crates/dd-platform/examples/desktop_tree.rs`:
 
+> **Correction 2026-11-29 (later).** The observations below were made with `0x052C`
+> parameters `(0, 0)` and `(0xD, 0)`, which this build accepts and ignores, and with a
+> renderer that never presented its swap chain. `(0xD, 1)` does create the full-screen
+> wallpaper `WorkerW`, and with `Queue::present` called the desktop composites the host.
+> The paragraph is kept as the record of the first pass; `docs/GATE3_ROOT_CAUSE.md` has
+> the corrected measurements.
+
 - Windows 10 19045, single monitor 3840×2160 at 200 % scaling.
 - `Progman` exists, visible, with `SHELLDLL_DefView` as a **direct child** (icons).
 - `SendMessageTimeoutW(Progman, 0x052C, …)` returns success for both `wParam` 0 and 0xD, but
@@ -197,7 +204,7 @@ conclusion about the technique in general.
 |---|---|---|
 | Rewrite the wallpaper file continuously | Yes, `IDesktopWallpaper`/`SPI_SETDESKWALLPAPER` | Rejected: writes the user's file, flashes, fights slideshow, cannot reach 60 fps |
 | Child window of the WorkerW below the icons | No | **Chosen where available** — the standard technique; must be validated per shell |
-| Child window of `Progman` | Partly (`SetParent` is documented, the layering is not) | Fallback only; not composited on this machine |
+| Child window of `Progman` | Partly (`SetParent` is documented, the layering is not) | Fallback only; works where `Progman` itself paints the wallpaper (later measured on this machine) |
 | Top-level window behind `Progman` | No | Rejected here: covers the icons on this shell |
 | Top-level window at the bottom of the z-order | No | Rejected here: same result |
 | Host inside a third-party shell (PecoFence/Seelen) | No | Rejected: depends on private software |

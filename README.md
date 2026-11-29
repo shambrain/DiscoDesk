@@ -38,8 +38,8 @@ DiscoDesk is a planned local-first, cross-platform audio-reactive wallpaper engi
 
 - **Gate 3 desktop hosting:** a native host window in the Windows desktop stack, a swap
   chain per monitor using the same shader and pipeline, engine orchestration, IPC and
-  Studio controls. **On this machine the shell does not expose the wallpaper layer, so the
-  host reports "not composited" instead of animating the desktop**; see
+  Studio controls. **On this machine the desktop now renders the hosted wallpaper behind
+  the icons, driven by real system audio**; see
   [docs/GATE3_RESULTS.md](docs/GATE3_RESULTS.md).
 
 **Not implemented:** a verified depth model, fullscreen/battery suspension, the Magic Wand,
