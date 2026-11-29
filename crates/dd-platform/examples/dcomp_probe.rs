@@ -50,7 +50,7 @@ fn run() -> Result<()> {
 
     // Which desktop window? Use the same discovery the host uses, so the probe tests the
     // window the product would target.
-    let Some((desktop, _dedicated)) = dd_platform::desktop_host::desktop_window() else {
+    let Some((desktop, _dedicated, _above)) = dd_platform::desktop_host::desktop_window() else {
         eprintln!("no desktop window found");
         std::process::exit(2);
     };

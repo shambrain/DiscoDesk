@@ -279,7 +279,8 @@ unsafe fn window_is_layered(window: HWND) -> bool {
 /// Whether `SHELLDLL_DefView` is a child of something other than `parent`.
 fn defview_parent_is_not(parent: HWND) -> bool {
     match find_defview() {
-        // `GetParent` is safe for this check.
+        // SAFETY: `GetParent` is a documented query by handle; no pointers are
+        // dereferenced and the handle came from a validated enumeration.
         Some(defview) => unsafe {
             windows::Win32::UI::WindowsAndMessaging::GetParent(defview)
                 .map(|owner| owner != parent)
