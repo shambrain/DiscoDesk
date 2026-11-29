@@ -678,3 +678,44 @@ behind the icons" is **VISUALLY-VERIFIED**.
 Icon acceptance: after the owner authorised clearing `HideIcons` for one capture, the
 icon grid was photographed over the hosted image and the setting restored. The sequence and
 the Explorer-shutdown overwrite are recorded in `docs/GATE3_RESULTS.md` §6.
+
+---
+
+## 11. Phase 4 — native audio visualizers
+
+**Status: renderer, settings, IPC and diagnostic CLI implemented and tested; the Studio
+panel is the next step in this phase.** Specification:
+`docs/AUDIO_VISUALIZER_SPEC.md`.
+
+### 11.1 What exists
+
+| Path | Contents | Evidence |
+|---|---|---|
+| `crates/dd-dsp/src/spectrum.rs` | Log-spaced spectrum (32/64/96/128, default 64), decimation, centroid/rolloff, all allocation-free | 10 tests |
+| `crates/dd-dsp/src/engine.rs` | `FeatureFrame` now carries spectrum, waveform, centroid and rolloff | 65 tests in the crate |
+| `crates/dd-renderer/src/visualizer/` | `VisualizerStyle` (16), `VisualizerSettings`, `VisualizerInput`, `VisualizerRenderer` on the shared device | 13 tests + 2 GPU tests |
+| `crates/dd-renderer/shaders/visualizer.wgsl` | All sixteen styles, one full-screen pass | validated by naga in CI |
+| `GetVisualizerFrame` IPC | 64..=1920 x 64..=1080 JPEG, same 640 KiB limit as the preview | protocol tests |
+| `discodesk-telemetry --visualizer` | Writes every style (or `--style`) as JPEG | run against live audio |
+| Studio Visualizer panel | Style picker, live toggle, engine-rendered `<img>` at 640x360, 250 ms single-flight polling | 68 frontend tests; captured live |
+| `environment` gallery example | `cargo run -p dd-renderer --example visualizer_gallery -- <dir>` | 16 PNGs |
+
+### 11.2 Measured
+
+- All sixteen styles render distinct frames on the RX 6700 XT (FNV hash of every channel
+  differs pairwise); gallery mean luminance 20-93, none black.
+- Live WASAPI audio over IPC: two consecutive `classic-bars` frames at 640x360 differ in
+  shape with the music; JPEG 7-15 KB.
+- `the_shader_is_valid_wgsl` parses and validates the shader without a GPU, so CI catches
+  WGSL errors; the GPU style test is ignored unless a real adapter exists.
+
+### 11.3 Not done in this step
+
+- **DiscoDock consumer.** Phase 5.
+- **Real stereo channels.** The DSP analyses the mono mix; `Stereo Scope` and `Phase Scope`
+  say so in the spec and draw one honest trace.
+- **Album-art palette mode.** Accepted by the settings, not yet sourced (now-playing work).
+- **Curve editor.** Sensitivity/gain/attack/release exist; the shared input-to-effect curve
+  editor is Phase 6 Studio work.
+- **Settings persistence.** The panel holds its choice for the session; saving presets is
+  Phase 6 (versioned settings and migrations).

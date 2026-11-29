@@ -10,6 +10,7 @@ vi.mock('./api', () => ({
   fetchWallpaperAnalysis: vi.fn(),
   fetchRenderTelemetry: vi.fn(),
   fetchPreviewFrame: vi.fn(),
+  fetchVisualizerFrame: vi.fn(),
   selectWallpaper: vi.fn(),
   analyzeWallpaper: vi.fn(),
   saveRenderSettings: vi.fn(),
@@ -27,6 +28,7 @@ import {
   fetchEngineStatus,
   fetchPreviewFrame,
   fetchRenderTelemetry,
+  fetchVisualizerFrame,
   fetchWallpaperAnalysis,
   fetchWallpapers,
   saveRenderSettings,
@@ -44,6 +46,7 @@ const mockedWallpapers = vi.mocked(fetchWallpapers);
 const mockedAnalysis = vi.mocked(fetchWallpaperAnalysis);
 const mockedRender = vi.mocked(fetchRenderTelemetry);
 const mockedPreview = vi.mocked(fetchPreviewFrame);
+const mockedVisualizer = vi.mocked(fetchVisualizerFrame);
 const mockedSelect = vi.mocked(selectWallpaper);
 const mockedAnalyze = vi.mocked(analyzeWallpaper);
 const mockedSaveSettings = vi.mocked(saveRenderSettings);
@@ -170,6 +173,7 @@ beforeEach(() => {
   mockedAnalysis.mockReset();
   mockedRender.mockReset();
   mockedPreview.mockReset();
+  mockedVisualizer.mockReset();
   mockedSelect.mockReset();
   mockedAnalyze.mockReset();
   mockedSaveSettings.mockReset();
@@ -184,6 +188,13 @@ beforeEach(() => {
   mockedAnalysis.mockResolvedValue(analysisPayload);
   mockedRender.mockResolvedValue(renderPayload);
   mockedPreview.mockResolvedValue(previewPayload);
+  mockedVisualizer.mockResolvedValue({
+    image: `data:image/jpeg;base64,${'A'.repeat(300)}`,
+    width: 640,
+    height: 360,
+    style: 'Classic Bars',
+    styleId: 0,
+  });
   mockedSelect.mockResolvedValue(analysisPayload);
   mockedAnalyze.mockResolvedValue(analysisPayload);
   mockedSaveSettings.mockResolvedValue(renderPayload);

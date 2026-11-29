@@ -46,9 +46,15 @@ mod pipeline;
 pub mod renderer;
 pub mod settings;
 pub mod surface;
+pub mod visualizer;
 
 pub use audio::{AudioInput, Band, STALE_AFTER_MS, VisualResponse};
 pub use maps::RenderMaps;
 pub use renderer::{AdapterSummary, Frame, RenderError, Renderer, SourceImage, UploadStats};
 pub use settings::{FRAME_RATE_CHOICES, MotionBudget, Quality, RenderSettings};
 pub use surface::{DesktopRenderer, DesktopView};
+pub use visualizer::{
+    MAX_VISUALIZER_BARS, VISUALIZER_SPECTRUM_BINS, VISUALIZER_STYLE_COUNT,
+    VISUALIZER_WAVEFORM_SAMPLES, VisualizerInput, VisualizerOrientation, VisualizerPosition,
+    VisualizerRenderer, VisualizerSettings, VisualizerState, VisualizerStyle,
+};

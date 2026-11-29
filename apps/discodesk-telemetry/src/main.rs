@@ -89,6 +89,15 @@ struct Cli {
     #[arg(long, value_name = "N", default_value_t = 3)]
     frames: u64,
 
+    /// Ask the engine for visualizer frames and write them as JPEG into this directory.
+    #[arg(long, value_name = "DIR")]
+    visualizer: Option<std::path::PathBuf>,
+
+    /// Style to render in `--visualizer` mode (kebab-case, for example `pulse-orb`).
+    /// Absent renders every style.
+    #[arg(long, value_name = "NAME")]
+    style: Option<String>,
+
     /// Ask the engine to shut down and exit.
     #[arg(long)]
     shutdown: bool,
@@ -265,6 +274,17 @@ fn run(cli: &Cli, endpoint: &str) -> Result<ExitCode, String> {
         );
     }
 
+    if let Some(directory) = &cli.visualizer {
+        return write_visualizers(
+            transport.as_mut(),
+            directory,
+            cli.frames,
+            cli.style.as_deref(),
+            &mut request_id,
+            cli.json,
+        );
+    }
+
     let limit = cli.count.unwrap_or(if cli.watch { u64::MAX } else { 1 });
     let interval = Duration::from_millis(cli.interval.max(10));
     let mut printed = 0_u64;
@@ -347,6 +367,127 @@ fn print_response(json: bool, response: &ResponseEnvelope) {
             None => println!("(no result)"),
         }
     }
+}
+
+/// The sixteen style names the engine's visualizer accepts, in menu order.
+///
+/// Duplicated here on purpose: the diagnostic CLI must not pull wgpu into its build just
+/// to enumerate an enum. The engine rejects an unknown name, so a stale list fails loudly.
+const VISUALIZER_STYLES: [&str; 16] = [
+    "classic-bars",
+    "peak-matrix",
+    "plasma-thread",
+    "pulse-orb",
+    "waveform",
+    "circular-spectrum",
+    "spectrum-ribbon",
+    "mountain-area",
+    "waterfall",
+    "mirror-bars",
+    "stereo-scope",
+    "vu-meter",
+    "phase-scope",
+    "particle-spectrum",
+    "aurora-spectrum",
+    "led-matrix",
+];
+
+/// Requests visualizer frames and writes them as JPEG files.
+///
+/// The frames are rendered by the engine's real GPU visualizer from the live audio
+/// features over IPC; the CLI never touches a GPU and never re-implements the shader.
+fn write_visualizers(
+    transport: &mut dyn dd_ipc::Transport,
+    directory: &std::path::Path,
+    frames: u64,
+    style: Option<&str>,
+    request_id: &mut u64,
+    json: bool,
+) -> Result<ExitCode, String> {
+    std::fs::create_dir_all(directory)
+        .map_err(|err| format!("could not create {}: {err}", directory.display()))?;
+
+    let frames = frames.clamp(1, 30);
+    let styles: Vec<String> = match style {
+        Some(name) => vec![name.to_owned()],
+        None => VISUALIZER_STYLES
+            .iter()
+            .map(|name| (*name).to_owned())
+            .collect(),
+    };
+
+    let mut rows = Vec::new();
+    for (style_index, name) in styles.iter().enumerate() {
+        for frame_index in 0..frames {
+            let response = request(
+                transport,
+                *request_id,
+                "GetVisualizerFrame",
+                Some(serde_json::json!({
+                    "settings": { "style": name },
+                    "width": 640,
+                    "height": 360,
+                    "quality": 85,
+                })),
+            )?;
+            *request_id = request_id.wrapping_add(1).max(1);
+            let result = response.result.ok_or("the engine returned no frame")?;
+
+            let image = text(&result, "image").ok_or("the frame had no image data")?;
+            let encoded = image
+                .strip_prefix("data:image/jpeg;base64,")
+                .ok_or("the frame was not a base64 JPEG data URL")?;
+            let bytes = dd_ipc::base64::decode(encoded)
+                .map_err(|err| format!("the frame was not valid base64: {err}"))?;
+            if !bytes.starts_with(&[0xFF, 0xD8]) {
+                return Err("the engine returned bytes that are not a JPEG".to_owned());
+            }
+
+            let path = directory.join(format!("{style_index:02}-{name}-{frame_index:02}.jpg"));
+            std::fs::write(&path, &bytes)
+                .map_err(|err| format!("could not write {}: {err}", path.display()))?;
+            rows.push(serde_json::json!({
+                "file": path.display().to_string(),
+                "style": name,
+                "styleId": number(&result, "styleId"),
+                "width": number(&result, "width"),
+                "height": number(&result, "height"),
+                "jpegBytes": bytes.len(),
+            }));
+        }
+    }
+
+    let report = directory.join("visualizer-report.json");
+    std::fs::write(
+        &report,
+        serde_json::to_vec_pretty(&serde_json::json!({
+            "styles": styles.len(),
+            "framesPerStyle": frames,
+            "frames": rows,
+        }))
+        .map_err(|err| err.to_string())?,
+    )
+    .map_err(|err| format!("could not write {}: {err}", report.display()))?;
+
+    if json {
+        println!(
+            "{}",
+            serde_json::json!({
+                "directory": directory.display().to_string(),
+                "styles": styles.len(),
+                "frames": rows.len(),
+                "report": report.display().to_string(),
+            })
+        );
+    } else {
+        println!(
+            "wrote {} frame(s) across {} style(s) to {}",
+            rows.len(),
+            styles.len(),
+            directory.display()
+        );
+    }
+    Ok(ExitCode::SUCCESS)
 }
 
 /// Requests preview frames and writes them next to a small report.

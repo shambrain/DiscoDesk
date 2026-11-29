@@ -16,6 +16,7 @@ import {
   type ViewModel,
 } from './connection';
 import WallpaperPanel from './WallpaperPanel';
+import VisualizerPanel from './VisualizerPanel';
 
 /** How often the Studio asks the engine for status and audio. */
 const POLL_INTERVAL_MS = 1000;
@@ -104,10 +105,22 @@ export default function App(): React.JSX.Element {
   return (
     <main className="studio">
       <header className="studio__header">
-        <h1 className="studio__title">DiscoDesk Studio</h1>
-        <p className="studio__subtitle">
-          Control panel. The engine keeps running when this window closes.
-        </p>
+        <div className="studio__brand">
+          <img
+            className="studio__logo"
+            src="/brand-icon.png"
+            srcSet="/brand-icon.png 1x, /brand-icon@2x.png 2x"
+            alt=""
+            width={44}
+            height={44}
+          />
+          <div>
+            <h1 className="studio__title">DiscoDesk Studio</h1>
+            <p className="studio__subtitle">
+              Control panel. The engine keeps running when this window closes.
+            </p>
+          </div>
+        </div>
       </header>
 
       <section
@@ -127,6 +140,8 @@ export default function App(): React.JSX.Element {
       </section>
 
       <WallpaperPanel />
+
+      <VisualizerPanel />
 
       <section className="audio" data-kind={audio.kind} aria-label="Audio capture">
         <div className="audio__head">

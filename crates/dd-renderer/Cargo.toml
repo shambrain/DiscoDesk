@@ -24,6 +24,8 @@ wgpu = { workspace = true }
 
 [dev-dependencies]
 serde_json = { workspace = true }
+# Shader validation without a GPU: the same WGSL front end wgpu uses.
+naga = { version = "30", features = ["wgsl-in"] }
 
 [target.'cfg(windows)'.dev-dependencies]
 windows = { workspace = true }

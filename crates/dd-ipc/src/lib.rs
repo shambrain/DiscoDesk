@@ -41,8 +41,8 @@ pub use endpoint::{ENDPOINT_STEM, default_endpoint_path};
 pub use error::{ErrorCode, IpcError, IpcResult};
 pub use frame::{Frame, MAX_FRAME_BYTES};
 pub use protocol::{
-    AudioSourceMode, Command, ErrorPayload, FrameRateCap, GetPreviewFramePayload, PROTOCOL_VERSION,
-    RenderQuality, RequestEnvelope, ResponseEnvelope, SelectWallpaperPayload,
-    SetRenderSettingsPayload,
+    AudioSourceMode, Command, ErrorPayload, FrameRateCap, GetPreviewFramePayload,
+    GetVisualizerFramePayload, PROTOCOL_VERSION, RenderQuality, RequestEnvelope, ResponseEnvelope,
+    SelectWallpaperPayload, SetRenderSettingsPayload,
 };
 pub use transport::{Listener, Transport, connect, listener};

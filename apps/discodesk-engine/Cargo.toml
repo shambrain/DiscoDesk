@@ -25,6 +25,7 @@ dd-analysis = { workspace = true }
 dd-audio = { workspace = true }
 dd-core = { workspace = true }
 dd-diagnostics = { workspace = true }
+dd-dsp = { workspace = true }
 dd-ipc = { workspace = true }
 dd-platform = { workspace = true }
 dd-renderer = { workspace = true }

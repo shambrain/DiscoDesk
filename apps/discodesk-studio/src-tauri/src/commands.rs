@@ -188,6 +188,28 @@ pub async fn preview_frame(
     .await
 }
 
+/// Requests one visualizer frame from the engine's GPU visualizer.
+///
+/// # Errors
+///
+/// Returns an error string when the settings are invalid, no audio frame exists,
+/// or the exchange fails.
+#[tauri::command]
+pub async fn visualizer_frame(
+    state: State<'_, StudioState>,
+    settings: serde_json::Value,
+    width: Option<u32>,
+    height: Option<u32>,
+    quality: Option<u8>,
+) -> Result<serde_json::Value, String> {
+    blocking(&state, move |client| {
+        client
+            .visualizer_frame(settings, width, height, quality)
+            .map_err(|err| err.to_string())
+    })
+    .await
+}
+
 /// Starts hosting the animated wallpaper behind the desktop icons.
 ///
 /// # Errors

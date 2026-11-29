@@ -1,30 +1,43 @@
 :root {
-  /* A calm, neutral surface. No wallpaper-derived colour is used for text. */
-  --surface: #f7f7f8;
-  --surface-raised: #ffffff;
-  --border: #e2e2e6;
-  --text: #1b1b1f;
-  --text-muted: #5c5c66;
-  --accent: #3b6ea5;
-  --ok: #2f6b45;
-  --warn: #8a5a00;
-  --error: #9b2c2c;
+  /* Brand palette derived from the app icon (docs/BRAND.md):
+     cyan #08D8E8 -> violet #A852D7 -> pink #F2507A -> orange #FE8439 on near-black.
+     Text is never tinted by the wallpaper; these are UI tokens only. */
+  --brand-cyan: #08d8e8;
+  --brand-violet: #a852d7;
+  --brand-pink: #f2507a;
+  --brand-orange: #fe8439;
+  --brand-ink: #050507;
+
+  --surface: #0b0b10;
+  --surface-raised: #14141c;
+  --border: #26262f;
+  --text: #f4f4f7;
+  --text-muted: #a3a3b2;
+  --accent: #08d8e8;
+  --accent-strong: #a852d7;
+  --accent-warm: #fe8439;
+  --ok: #3ddc97;
+  --warn: #f2b04a;
+  --error: #ff6b6b;
   --radius: 10px;
   --font: system-ui, -apple-system, 'Segoe UI', sans-serif;
   --mono: 'Cascadia Mono', ui-monospace, 'SFMono-Regular', Consolas, monospace;
 }
 
-@media (prefers-color-scheme: dark) {
+@media (prefers-color-scheme: light) {
   :root {
-    --surface: #17171b;
-    --surface-raised: #1f1f25;
-    --border: #31313a;
-    --text: #f2f2f5;
-    --text-muted: #a5a5b0;
-    --accent: #7aa7d8;
-    --ok: #7fcaa1;
-    --warn: #e0b163;
-    --error: #f08c8c;
+    /* Light surfaces need darker accents: the neon tokens fail contrast on white. */
+    --surface: #f7f7f8;
+    --surface-raised: #ffffff;
+    --border: #e2e2e6;
+    --text: #1b1b1f;
+    --text-muted: #5c5c66;
+    --accent: #007a88;
+    --accent-strong: #6f2a9e;
+    --accent-warm: #b4511a;
+    --ok: #2f6b45;
+    --warn: #8a5a00;
+    --error: #9b2c2c;
   }
 }
 
@@ -59,17 +72,43 @@ body {
   gap: 20px;
 }
 
+.studio__brand {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+
+.studio__logo {
+  width: 44px;
+  height: 44px;
+  border-radius: 10px;
+  /* The icon's own background is near-black; the ring keeps it distinct on both themes. */
+  box-shadow: 0 0 0 1px var(--border);
+}
+
 .studio__title {
   margin: 0;
   font-size: 1.35rem;
   font-weight: 600;
   letter-spacing: -0.01em;
+  /* The wordmark carries the brand gradient; body text never does. */
+  background: linear-gradient(100deg, var(--brand-cyan), var(--brand-violet) 55%, var(--brand-orange));
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
 }
 
 .studio__subtitle {
   margin: 6px 0 0;
   color: var(--text-muted);
   font-size: 0.875rem;
+}
+
+@media (prefers-color-scheme: light) {
+  .studio__title {
+    /* The neon gradient is unreadable on white; the light theme uses the darker pair. */
+    background-image: linear-gradient(100deg, #007a88, #6f2a9e 55%, #b4511a);
+  }
 }
 
 .status {
@@ -372,6 +411,102 @@ body {
   margin: 0;
   font-size: 0.8125rem;
   color: var(--text-muted);
+}
+
+/* Visualizer panel (Phase 4). Mirrors the wallpaper card so the two read as siblings. */
+.visualizer {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface-raised);
+  padding: 16px 20px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.visualizer__head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.visualizer__title {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 600;
+}
+
+.visualizer__hint {
+  margin: 4px 0 0;
+  font-size: 0.8125rem;
+  color: var(--text-muted);
+  max-width: 56ch;
+}
+
+.visualizer__live {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.8125rem;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.visualizer__controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 12px;
+}
+
+.visualizer__field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 0.8125rem;
+  color: var(--text-muted);
+}
+
+.visualizer__field select {
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 6px 8px;
+  font: inherit;
+  min-width: 14rem;
+}
+
+.visualizer__field select:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.visualizer__stage {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  overflow: hidden;
+  background: var(--brand-ink);
+  min-height: 180px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.visualizer__frame {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.visualizer__message {
+  margin: 0;
+  padding: 28px 20px;
+  color: var(--text-muted);
+  font-size: 0.8125rem;
+  text-align: center;
+  max-width: 46ch;
 }
 
 .preview {

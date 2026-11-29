@@ -22,8 +22,8 @@ use crate::envelope::EnvelopeFollower;
 use crate::fft::{Complex, Fft, FftError};
 use crate::flux::{OnsetDetector, SpectralFlux};
 use crate::spectrum::{
-    SPECTRUM_CAPACITY, SPECTRUM_CHOICES, SpectrumMap, WAVEFORM_SAMPLES, centroid_and_rolloff,
-    decimate,
+    SPECTRUM_CAPACITY, SPECTRUM_CHOICES, Spectrum, SpectrumMap, WAVEFORM_SAMPLES,
+    centroid_and_rolloff, decimate,
 };
 use crate::spring::SpringDamper;
 use crate::window::HannWindow;
@@ -168,12 +168,10 @@ pub struct FeatureFrame {
     pub onset_strength: f32,
     /// Whether the frame is at or below the silence floor.
     pub is_silent: bool,
-    /// Logarithmically spaced display spectrum, `0..=1`. Only the first
-    /// [`Self::spectrum_bins`] entries are meaningful.
-    pub spectrum: [f32; SPECTRUM_CAPACITY],
-    /// How many entries of [`Self::spectrum`] are in use.
-    pub spectrum_bins: u16,
+    /// Logarithmically spaced display spectrum, `0..=1`.
+    pub spectrum: Spectrum,
     /// Decimated time-domain samples of the analysis window, `-1..=1`.
+    #[serde(serialize_with = "crate::spectrum::serialize_waveform")]
     pub waveform: [f32; WAVEFORM_SAMPLES],
     /// Spectral centroid in hertz, 0 when silent.
     pub spectral_centroid_hz: f32,
@@ -199,8 +197,7 @@ impl FeatureFrame {
             onset: false,
             onset_strength: 0.0,
             is_silent: true,
-            spectrum: [0.0; SPECTRUM_CAPACITY],
-            spectrum_bins: 0,
+            spectrum: Spectrum::empty(),
             waveform: [0.0; WAVEFORM_SAMPLES],
             spectral_centroid_hz: 0.0,
             spectral_rolloff_hz: 0.0,
@@ -210,14 +207,13 @@ impl FeatureFrame {
     /// The number of valid spectrum bins.
     #[must_use]
     pub fn spectrum_len(&self) -> usize {
-        usize::from(self.spectrum_bins).min(SPECTRUM_CAPACITY)
+        self.spectrum.bins()
     }
 
     /// Whether every numeric field is finite. A frame that fails this must never
     /// reach the renderer.
     #[must_use]
     pub fn is_finite(&self) -> bool {
-        let bins = self.spectrum_len();
         self.level_rms.is_finite()
             && self.level_peak.is_finite()
             && self.loudness_dbfs.is_finite()
@@ -228,7 +224,7 @@ impl FeatureFrame {
             && self.spectral_rolloff_hz.is_finite()
             && self.bands.iter().all(|v| v.is_finite())
             && self.band_envelopes.iter().all(|v| v.is_finite())
-            && self.spectrum[..bins].iter().all(|v| v.is_finite())
+            && self.spectrum.is_finite()
             && self.waveform.iter().all(|v| v.is_finite())
     }
 }
@@ -459,8 +455,7 @@ impl DspEngine {
             onset,
             onset_strength: onset_strength.unwrap_or(0.0),
             is_silent,
-            spectrum: self.spectrum,
-            spectrum_bins: self.config.spectrum_bins.min(SPECTRUM_CAPACITY) as u16,
+            spectrum: Spectrum::from_slice(&self.spectrum, self.config.spectrum_bins),
             waveform,
             spectral_centroid_hz: centroid_hz,
             spectral_rolloff_hz: rolloff_hz,

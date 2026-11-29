@@ -48,11 +48,11 @@ use dd_diagnostics::LogOptions;
 use dd_ipc::IpcError;
 use dd_ipc::frame::Frame;
 use dd_ipc::protocol::{
-    Command, ErrorPayload, GetPreviewFramePayload, PROTOCOL_VERSION, RequestEnvelope,
-    ResponseEnvelope, SelectWallpaperPayload, SetRenderSettingsPayload,
+    Command, ErrorPayload, GetPreviewFramePayload, GetVisualizerFramePayload, PROTOCOL_VERSION,
+    RequestEnvelope, ResponseEnvelope, SelectWallpaperPayload, SetRenderSettingsPayload,
 };
 use dd_ipc::transport::{Listener, Transport};
-use dd_renderer::{AudioInput, RenderSettings};
+use dd_renderer::{AudioInput, RenderSettings, VisualizerInput, VisualizerSettings};
 use desktop::DesktopService;
 use render::RenderService;
 use serde_json::json;
@@ -200,6 +200,37 @@ impl AudioService {
             is_silent: frame.is_silent,
             age_ms: telemetry.frame_age_ms.unwrap_or(0).min(u64::from(u32::MAX)) as u32,
         }
+    }
+
+    /// The latest audio frame in the visualizer's units.
+    ///
+    /// The DSP analyses the mono system mix, so `channels` is 1: the stereo styles draw
+    /// a single trace rather than inventing a second channel. A missing or stopped
+    /// capture yields a silent frame.
+    pub(crate) fn visualizer_input(&self) -> VisualizerInput {
+        let Ok(guard) = self.runtime.lock() else {
+            return VisualizerInput::silent();
+        };
+        let Some(runtime) = guard.as_ref() else {
+            return VisualizerInput::silent();
+        };
+        let telemetry = runtime.telemetry();
+        let Some(frame) = telemetry.frame else {
+            return VisualizerInput::silent();
+        };
+
+        let mut input = VisualizerInput::silent();
+        let bins = frame.spectrum_len().min(input.spectrum.len());
+        input.spectrum[..bins].copy_from_slice(&frame.spectrum.values()[..bins]);
+        input.spectrum_bins = bins as u16;
+        input.waveform = frame.waveform;
+        input.bands = frame.bands;
+        input.level_rms = frame.level_rms;
+        input.level_peak = frame.level_peak;
+        input.onset = frame.onset_strength;
+        input.channels = 1;
+        input.silent = frame.is_silent;
+        input
     }
 }
 
@@ -677,6 +708,44 @@ fn handle(
                     "frameIndex": frame.frame_index,
                     "reused": frame.reused,
                     "ageMs": frame.age_ms,
+                }))
+            })
+        }
+
+        Command::GetVisualizerFrame => {
+            let request = payload
+                .cloned()
+                .and_then(|value| serde_json::from_value::<GetVisualizerFramePayload>(value).ok())
+                .unwrap_or(GetVisualizerFramePayload {
+                    settings: None,
+                    width: None,
+                    height: None,
+                    quality: None,
+                });
+            with_render(render, request_id, |service| {
+                let settings = match request.settings {
+                    Some(value) => serde_json::from_value::<VisualizerSettings>(value)
+                        .map_err(|err| format!("the visualizer settings are invalid: {err}"))?,
+                    None => VisualizerSettings::default(),
+                };
+                let frame = service.visualizer_frame(
+                    settings,
+                    audio.visualizer_input(),
+                    request.width.unwrap_or(640),
+                    request.height.unwrap_or(360),
+                    request.quality,
+                )?;
+                Ok(json!({
+                    "image": format!(
+                        "data:image/jpeg;base64,{}",
+                        dd_ipc::base64::encode(&frame.jpeg)
+                    ),
+                    "width": frame.width,
+                    "height": frame.height,
+                    "jpegBytes": frame.jpeg.len(),
+                    "jpegQuality": frame.jpeg_quality,
+                    "style": frame.style.label(),
+                    "styleId": frame.style.index(),
                 }))
             })
         }

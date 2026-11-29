@@ -105,6 +105,8 @@ pub enum Command {
     GetRenderTelemetry,
     /// Ask for one preview frame rendered by the engine's GPU renderer (Gate 2).
     GetPreviewFrame,
+    /// Ask for one visualizer frame driven by the live audio features (Phase 4).
+    GetVisualizerFrame,
     /// Start hosting the animated wallpaper behind the desktop icons (Gate 3).
     StartDesktopHost,
     /// Stop desktop hosting and restore the normal desktop (Gate 3).
@@ -147,6 +149,7 @@ impl Command {
             Self::SetRenderSettings => "SetRenderSettings",
             Self::GetRenderTelemetry => "GetRenderTelemetry",
             Self::GetPreviewFrame => "GetPreviewFrame",
+            Self::GetVisualizerFrame => "GetVisualizerFrame",
             Self::StartDesktopHost => "StartDesktopHost",
             Self::StopDesktopHost => "StopDesktopHost",
             Self::GetDesktopHostStatus => "GetDesktopHostStatus",
@@ -184,6 +187,7 @@ impl Command {
             "SetRenderSettings" => Ok(Self::SetRenderSettings),
             "GetRenderTelemetry" => Ok(Self::GetRenderTelemetry),
             "GetPreviewFrame" => Ok(Self::GetPreviewFrame),
+            "GetVisualizerFrame" => Ok(Self::GetVisualizerFrame),
             "StartDesktopHost" => Ok(Self::StartDesktopHost),
             "StopDesktopHost" => Ok(Self::StopDesktopHost),
             "GetDesktopHostStatus" => Ok(Self::GetDesktopHostStatus),
@@ -220,6 +224,7 @@ impl Command {
             Self::SetRenderSettings,
             Self::GetRenderTelemetry,
             Self::GetPreviewFrame,
+            Self::GetVisualizerFrame,
             Self::StartDesktopHost,
             Self::StopDesktopHost,
             Self::GetDesktopHostStatus,
@@ -592,6 +597,53 @@ impl GetPreviewFramePayload {
     }
 }
 
+/// The payload of the `GetVisualizerFrame` command.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GetVisualizerFramePayload {
+    /// The visualizer settings object. Absent uses the engine's default style and
+    /// preset; unknown fields are rejected by the renderer's deserialiser.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settings: Option<serde_json::Value>,
+    /// Output width in pixels, `64..=1920`. Absent uses 640.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<u32>,
+    /// Output height in pixels, `64..=1080`. Absent uses 360.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<u32>,
+    /// JPEG quality, `1..=95`. Absent uses the engine default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quality: Option<u8>,
+}
+
+impl GetVisualizerFramePayload {
+    /// Validates the payload.
+    pub fn validate(&self) -> Result<(), IpcError> {
+        if let Some(width) = self.width
+            && !(64..=1920).contains(&width)
+        {
+            return Err(IpcError::InvalidArgument(format!(
+                "width must be within 64..=1920, got {width}"
+            )));
+        }
+        if let Some(height) = self.height
+            && !(64..=1080).contains(&height)
+        {
+            return Err(IpcError::InvalidArgument(format!(
+                "height must be within 64..=1080, got {height}"
+            )));
+        }
+        if let Some(quality) = self.quality
+            && !(1..=95).contains(&quality)
+        {
+            return Err(IpcError::InvalidArgument(format!(
+                "quality must be within 1..=95, got {quality}"
+            )));
+        }
+        Ok(())
+    }
+}
+
 /// The error body carried by a failure response.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ErrorPayload {
@@ -726,6 +778,12 @@ impl RequestEnvelope {
                 // The payload is optional: omitting it uses the engine default.
                 if self.payload.is_some() {
                     let payload = self.typed_payload::<GetPreviewFramePayload>(command)?;
+                    payload.validate()?;
+                }
+            }
+            Command::GetVisualizerFrame => {
+                if self.payload.is_some() {
+                    let payload = self.typed_payload::<GetVisualizerFramePayload>(command)?;
                     payload.validate()?;
                 }
             }
@@ -931,6 +989,48 @@ mod tests {
         names.sort_unstable();
         names.dedup();
         assert_eq!(names.len(), count, "duplicate command name in the protocol");
+    }
+
+    #[test]
+    fn the_visualizer_payload_is_range_checked() {
+        let valid = GetVisualizerFramePayload {
+            settings: None,
+            width: Some(960),
+            height: Some(540),
+            quality: Some(80),
+        };
+        assert!(valid.validate().is_ok());
+
+        for (width, height, quality) in [
+            (Some(10), None, None),
+            (None, Some(5000), None),
+            (None, None, Some(0)),
+            (None, None, Some(96)),
+        ] {
+            let payload = GetVisualizerFramePayload {
+                settings: None,
+                width,
+                height,
+                quality,
+            };
+            assert!(
+                payload.validate().is_err(),
+                "accepted {width:?}x{height:?} quality {quality:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_visualizer_payload_round_trips_through_json() {
+        let payload = GetVisualizerFramePayload {
+            settings: Some(serde_json::json!({ "style": "pulse-orb", "glow": 0.4 })),
+            width: Some(640),
+            height: Some(360),
+            quality: Some(82),
+        };
+        let json = serde_json::to_string(&payload).expect("serialise");
+        let back: GetVisualizerFramePayload = serde_json::from_str(&json).expect("deserialise");
+        assert_eq!(payload, back);
     }
 
     #[test]

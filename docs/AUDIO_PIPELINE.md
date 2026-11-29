@@ -98,7 +98,25 @@ Host: Windows 10 19045, AMD RX 6700 XT machine, output device
 Release DSP therefore uses well under 1% of one core for analysis. No claim is made for
 other hardware, sample rates or channel counts.
 
-## 7. What is deliberately not implemented
+## 7. Visualizer data
+
+Phase 4 added, without changing the capture path:
+
+* a logarithmically spaced spectrum (`SPECTRUM_CHOICES`: 32/64/96/128 bins, default 64)
+  mapped from the same FFT magnitudes the six bands use, peak-per-range, normalised with
+  the same dBFS floor;
+* a 64-sample decimated waveform of the analysis window (block averaged, so a high tone
+  cannot alias into a misleading low shape);
+* spectral centroid and 85 % rolloff in hertz.
+
+All three are produced inside the existing hop, from buffers the engine already owns, so
+the capture callback and its allocation-free contract are untouched. `SpectrumMap` does
+not borrow a neighbouring bin when the low end has fewer than one bin per display bin: the
+coarse bass resolution is visible rather than hidden.
+
+Consumers and their limits are in `docs/AUDIO_VISUALIZER_SPEC.md`.
+
+## 8. What is deliberately not implemented
 
 * **Per-application capture.** Needs `AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK` and
   Windows 10 build 20348+; this host is 19045. `GetAudioSources`/`SetAudioSource` refuse

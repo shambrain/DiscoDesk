@@ -394,6 +394,35 @@ impl<C: Connector> EngineClient<C> {
         )
     }
 
+    /// Requests one visualizer frame from the engine's GPU visualizer.
+    ///
+    /// # Errors
+    ///
+    /// Returns the transport or protocol error from the exchange.
+    pub fn visualizer_frame(
+        &self,
+        settings: serde_json::Value,
+        width: Option<u32>,
+        height: Option<u32>,
+        quality: Option<u8>,
+    ) -> Result<serde_json::Value, IpcError> {
+        let payload = dd_ipc::GetVisualizerFramePayload {
+            settings: Some(settings),
+            width,
+            height,
+            quality,
+        };
+        payload.validate()?;
+        self.request_result(
+            Command::GetVisualizerFrame,
+            Some(serde_json::to_value(payload).map_err(|err| {
+                IpcError::MalformedPayload(format!(
+                    "could not encode the visualizer request: {err}"
+                ))
+            })?),
+        )
+    }
+
     /// Starts desktop hosting.
     ///
     /// # Errors

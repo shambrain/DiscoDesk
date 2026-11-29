@@ -55,6 +55,15 @@ export async function fetchPreviewFrame(quality?: number): Promise<unknown> {
   return invoke<unknown>('preview_frame', { quality });
 }
 
+/** Asks the engine for one visualizer frame rendered from the live audio features. */
+export async function fetchVisualizerFrame(
+  settings: Record<string, unknown>,
+  width: number,
+  height: number,
+): Promise<unknown> {
+  return invoke<unknown>('visualizer_frame', { settings, width, height });
+}
+
 /** Asks the engine to start hosting the wallpaper behind the desktop icons. */
 export async function startDesktopHost(): Promise<unknown> {
   return invoke<unknown>('start_desktop_host');

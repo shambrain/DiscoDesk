@@ -472,6 +472,15 @@ impl Renderer {
         self.max_texture_dimension
     }
 
+    /// Whether a wallpaper has been uploaded to this renderer.
+    ///
+    /// The engine uses this to tell a renderer created for visualizers (no wallpaper)
+    /// from one that is ready to draw the desktop preview.
+    #[must_use]
+    pub fn has_wallpaper(&self) -> bool {
+        self.bind_group.is_some()
+    }
+
     /// Surfaces a lost or errored device, for the surface renderer to reuse.
     pub(crate) fn check_gpu(&self) -> Result<(), RenderError> {
         self.check_device()

@@ -32,7 +32,10 @@ use std::time::Instant;
 use dd_analysis::{AnalysisPipeline, AnalysisResult, AnalysisSettings, CacheMode, CacheStatus};
 use dd_ipc::{RenderQuality, SetRenderSettingsPayload};
 use dd_platform::{WallpaperSnapshot, default_source};
-use dd_renderer::{AudioInput, RenderMaps, RenderSettings, Renderer, SourceImage, VisualResponse};
+use dd_renderer::{
+    AudioInput, RenderMaps, RenderSettings, Renderer, SourceImage, VisualResponse, VisualizerInput,
+    VisualizerRenderer, VisualizerSettings, VisualizerStyle,
+};
 
 /// Largest JPEG we will return in one response.
 ///
@@ -48,7 +51,6 @@ const TIMING_SAMPLES: usize = 240;
 
 /// How many consecutive renderer failures before the state is reported as failed.
 const MAX_RENDERER_FAILURES: u32 = 2;
-
 /// Where the wallpaper pipeline currently is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PipelineState {
@@ -73,6 +75,21 @@ impl PipelineState {
             Self::Failed => "failed",
         }
     }
+}
+
+/// One visualizer frame, ready to be serialised.
+#[derive(Debug, Clone)]
+pub struct VisualizerFrame {
+    /// JPEG bytes.
+    pub jpeg: Vec<u8>,
+    /// Frame width.
+    pub width: u32,
+    /// Frame height.
+    pub height: u32,
+    /// Quality the JPEG was encoded at.
+    pub jpeg_quality: u8,
+    /// The style that produced it.
+    pub style: VisualizerStyle,
 }
 
 /// One preview frame, ready to be serialised.
@@ -130,6 +147,8 @@ struct LoadedWallpaper {
 struct Inner {
     settings: RenderSettings,
     renderer: Option<Renderer>,
+    /// Shares the wallpaper renderer's device; built on the first visualizer frame.
+    visualizer: Option<VisualizerRenderer>,
     renderer_failures: u32,
     wallpaper: Option<LoadedWallpaper>,
     analysis: Option<AnalysisResult>,
@@ -181,6 +200,7 @@ impl RenderService {
             inner: Mutex::new(Inner {
                 settings,
                 renderer: None,
+                visualizer: None,
                 renderer_failures: 0,
                 wallpaper: None,
                 analysis: None,
@@ -490,7 +510,10 @@ impl RenderService {
 
         // The renderer is created on the first frame, not at startup: an engine
         // nobody is previewing must not hold a GPU device.
-        if inner.renderer.is_none()
+        if inner
+            .renderer
+            .as_ref()
+            .is_none_or(|renderer| !renderer.has_wallpaper())
             && let Err(err) = self.rebuild_renderer(&mut inner)
         {
             inner.state = PipelineState::Failed;
@@ -591,6 +614,90 @@ impl RenderService {
         Ok(preview)
     }
     /// Creates the renderer and uploads the current wallpaper.
+    /// Renders one visualizer frame from the current audio features.
+    ///
+    /// The visualizer shares the wallpaper renderer's GPU device when one exists. If no
+    /// wallpaper has been selected, a device is created solely for visualizers; it is
+    /// replaced by the first wallpaper rebuild, so the engine never holds two devices
+    /// for long.
+    ///
+    /// # Errors
+    ///
+    /// Returns a message when the settings or the audio frame are not finite, when the
+    /// GPU is unavailable, or when the frame cannot be encoded.
+    pub fn visualizer_frame(
+        &self,
+        settings: VisualizerSettings,
+        input: VisualizerInput,
+        width: u32,
+        height: u32,
+        quality: Option<u8>,
+    ) -> Result<VisualizerFrame, String> {
+        let settings = settings.sanitised()?;
+        let input = input.sanitised()?;
+
+        let mut inner = self
+            .inner
+            .lock()
+            .map_err(|_| "the render state lock was poisoned".to_owned())?;
+
+        if inner.renderer.is_none() {
+            let renderer = Renderer::new().map_err(|err| format!("renderer unavailable: {err}"))?;
+            inner.renderer = Some(renderer);
+            inner.visualizer = None;
+        }
+        if inner.visualizer.is_none() {
+            let renderer = inner
+                .renderer
+                .as_ref()
+                .ok_or_else(|| "the renderer is not available".to_owned())?;
+            inner.visualizer = Some(
+                VisualizerRenderer::new(renderer)
+                    .map_err(|err| format!("visualizer unavailable: {err}"))?,
+            );
+        }
+
+        let now = Instant::now();
+        let elapsed = now.duration_since(inner.last_step).as_secs_f32();
+        inner.last_step = now;
+        inner.clock += elapsed;
+
+        let clock = inner.clock;
+        let result = inner
+            .visualizer
+            .as_mut()
+            .ok_or_else(|| "the visualizer is not available".to_owned())?
+            .render((width, height), &settings, &input, clock, elapsed);
+
+        let frame = match result {
+            Ok(frame) => frame,
+            Err(err) => {
+                // A pipeline that cannot render on this device is dropped so the next
+                // request rebuilds it instead of repeating the failure forever.
+                inner.visualizer = None;
+                return Err(format!("visualizer frame failed: {err}"));
+            }
+        };
+        let jpeg_quality = quality.unwrap_or(DEFAULT_JPEG_QUALITY).clamp(1, 95);
+        let jpeg = frame
+            .to_jpeg(jpeg_quality)
+            .map_err(|err| format!("visualizer encode failed: {err}"))?;
+        if jpeg.len() > MAX_PREVIEW_BYTES {
+            return Err(format!(
+                "the visualizer frame is {} bytes, over the {} byte limit",
+                jpeg.len(),
+                MAX_PREVIEW_BYTES
+            ));
+        }
+        Ok(VisualizerFrame {
+            jpeg,
+            width: frame.width,
+            height: frame.height,
+            jpeg_quality,
+            style: settings.style,
+        })
+    }
+
     fn rebuild_renderer(&self, inner: &mut Inner) -> Result<(), String> {
         let Some(wallpaper) = inner.wallpaper.as_ref() else {
             return Err("no wallpaper has been selected yet".to_owned());
@@ -631,6 +738,8 @@ impl RenderService {
             cache: work.outcome.cache,
         });
         inner.renderer = Some(renderer);
+        // The visualizer pipeline belongs to the old device.
+        inner.visualizer = None;
         Ok(())
     }
 
@@ -863,6 +972,31 @@ mod tests {
 
     fn service() -> RenderService {
         RenderService::new(RenderSettings::default()).expect("service")
+    }
+
+    #[test]
+    fn a_visualizer_frame_with_a_nan_setting_is_refused_before_any_gpu_work() {
+        let service = service();
+        let settings = VisualizerSettings {
+            glow: f32::NAN,
+            ..VisualizerSettings::default()
+        };
+        let error = service
+            .visualizer_frame(settings, VisualizerInput::silent(), 320, 180, None)
+            .expect_err("a NaN setting must be refused");
+        assert!(error.contains("glow"), "{error}");
+    }
+
+    #[test]
+    fn a_visualizer_frame_with_a_nan_spectrum_is_refused_before_any_gpu_work() {
+        let service = service();
+        let mut input = VisualizerInput::silent();
+        input.spectrum_bins = 32;
+        input.spectrum[0] = f32::INFINITY;
+        let error = service
+            .visualizer_frame(VisualizerSettings::default(), input, 320, 180, None)
+            .expect_err("a non-finite spectrum must be refused");
+        assert!(error.contains("spectrum"), "{error}");
     }
 
     fn png(width: u32, height: u32) -> Vec<u8> {

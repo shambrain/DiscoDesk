@@ -15,9 +15,11 @@ Use this map to navigate without loading the entire architecture and research co
 - docs/research/WINDOWS_DESKTOP_HOSTING_RESEARCH.md - sourced findings, documented vs undocumented shell behaviour, risks.
 - docs/WINDOWS_DESKTOP_HOSTING.md - Gate 3 host placement, lifecycle, safety and what this machine showed.
 - docs/GATE3_PLAN.md and docs/GATE3_RESULTS.md - Gate 3 scope and the honest outcome.
-- docs/GATE3_ROOT_CAUSE.md - why the desktop does not composite the host on this machine.
+- docs/GATE3_ROOT_CAUSE.md - the swap-chain present and style-bit defects behind the black desktop, and the measured fix.
+- docs/AUDIO_VISUALIZER_SPEC.md - Phase 4 visualizer renderer, styles, settings, IPC and limits.
 - docs/research/DCOMP_HOSTING_SPIKE.md - DirectComposition verdict: E_ACCESSDENIED on the shell window.
 - docs/PLATFORM_SUPPORT.md - measured host baseline and per-platform capability status.
+- docs/BRAND.md - app icon source, palette tokens, theme rules and visualizer colours.
 
 ## Crate map (Gate 0)
 

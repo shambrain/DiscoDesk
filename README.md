@@ -41,6 +41,9 @@ DiscoDesk is a planned local-first, cross-platform audio-reactive wallpaper engi
   Studio controls. **On this machine the desktop now renders the hosted wallpaper behind
   the icons, driven by real system audio**; see
   [docs/GATE3_RESULTS.md](docs/GATE3_RESULTS.md).
+- **Native visualizers (Phase 4):** sixteen WGSL styles driven by a shared 64-bin log
+  spectrum and waveform, rendered through `GetVisualizerFrame` into the Studio's live
+  preview; see [docs/AUDIO_VISUALIZER_SPEC.md](docs/AUDIO_VISUALIZER_SPEC.md).
 
 **Not implemented:** a verified depth model, fullscreen/battery suspension, the Magic Wand,
 and everything in M2/M3. No CPU, GPU, memory, compatibility or
