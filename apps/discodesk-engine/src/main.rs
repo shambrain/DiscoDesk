@@ -746,6 +746,8 @@ fn handle(
                     "jpegQuality": frame.jpeg_quality,
                     "style": frame.style.label(),
                     "styleId": frame.style.index(),
+                    "submitMicros": frame.submit_micros,
+                    "readbackMicros": frame.readback_micros,
                 }))
             })
         }

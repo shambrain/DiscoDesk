@@ -453,6 +453,8 @@ fn write_visualizers(
                 "width": number(&result, "width"),
                 "height": number(&result, "height"),
                 "jpegBytes": bytes.len(),
+                "submitMicros": number(&result, "submitMicros"),
+                "readbackMicros": number(&result, "readbackMicros"),
             }));
         }
     }

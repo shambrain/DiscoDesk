@@ -706,6 +706,10 @@ panel is the next step in this phase.** Specification:
   differs pairwise); gallery mean luminance 20-93, none black.
 - Live WASAPI audio over IPC: two consecutive `classic-bars` frames at 640x360 differ in
   shape with the music; JPEG 7-15 KB.
+- Per-frame cost at 640x360 over IPC (3 frames per style, live audio): GPU submit
+  **63-100 µs** per style; readback **525-827 µs** including `map_async` and polling.
+  The first frame of a style also carries shader/state warm-up (classic-bars averaged
+  556 µs submit). These are measured, not budgeted.
 - `the_shader_is_valid_wgsl` parses and validates the shader without a GPU, so CI catches
   WGSL errors; the GPU style test is ignored unless a real adapter exists.
 

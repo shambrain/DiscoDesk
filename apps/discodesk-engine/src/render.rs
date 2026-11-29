@@ -90,6 +90,10 @@ pub struct VisualizerFrame {
     pub jpeg_quality: u8,
     /// The style that produced it.
     pub style: VisualizerStyle,
+    /// GPU submit time for the frame, in microseconds.
+    pub submit_micros: u64,
+    /// Readback time for the frame, in microseconds.
+    pub readback_micros: u64,
 }
 
 /// One preview frame, ready to be serialised.
@@ -695,6 +699,8 @@ impl RenderService {
             height: frame.height,
             jpeg_quality,
             style: settings.style,
+            submit_micros: frame.submit_micros,
+            readback_micros: frame.readback_micros,
         })
     }
 

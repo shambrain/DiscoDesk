@@ -106,6 +106,9 @@ as JPEG for review; it never touches a GPU.
 
 - One wgpu device: the visualizer pipeline is built on the wallpaper renderer's device and
   dropped when that device is rebuilt.
+- Measured at 640x360 with live audio on an RX 6700 XT: GPU submit **63-100 µs** per
+  style, readback **525-827 µs** (`map_async` plus poll). The IPC response carries
+  `submitMicros` and `readbackMicros` so this is reproducible rather than asserted.
 - The audio storage buffer is a fixed 448 floats; the uniform block is fixed; no
   allocation happens per frame beyond the JPEG/readback buffers the renderer already owns.
 - Values are clamped and non-finite frames are refused before they reach a uniform.
