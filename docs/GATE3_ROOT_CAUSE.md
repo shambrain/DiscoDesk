@@ -130,6 +130,14 @@ authorisation**. The exact restore action would be recorded before the change
 (`NoActiveDesktop = 1`), and the change is reversible by setting the value back and
 restarting Explorer.
 
+## 7b. DirectComposition spike
+
+`IDCompositionDevice::CreateTargetForHwnd` on the shell's desktop window fails with
+`E_ACCESSDENIED` (0x80070005): a composition target is bound to a window through its owning
+process, so another process cannot draw into Explorer's desktop. Measured with
+`cargo run -p dd-platform --example dcomp_probe`; details in
+`docs/research/DCOMP_HOSTING_SPIKE.md`. This closes the DirectComposition route.
+
 ## 8. Read-only alternatives investigated
 
 - Raised-desktop topology (`WS_EX_NOREDIRECTIONBITMAP` Progman): not present on this host.
