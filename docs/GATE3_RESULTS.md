@@ -16,7 +16,7 @@ Labels: **IMPLEMENTED**, **AUTOMATED-TESTED**, **HARDWARE-TESTED**, **VISUALLY-V
 |---|---|---|
 | The desktop itself shows the renderer's frames | **VISUALLY-VERIFIED** | Nine desktop points matched the source image exactly (delta 0) while the Windows wallpaper was a different image |
 | The host sits behind the icon layer, not above it | **HARDWARE-TESTED** (structure) | `desktop_tree`: host is a child of the full-screen `WorkerW` (z-order 717); the icon `WorkerW` with `SHELLDLL_DefView` is 716 |
-| Visible behind icons, with icons drawn | **VISUALLY-VERIFIED** | `desktop-icons-acceptance.png`: 70+ icons drawn over the hosted image, which is not the Windows wallpaper |
+| Visible behind icons, with icons drawn | **VISUALLY-VERIFIED** | `desktop-icons-acceptance.png`: the full icon grid drawn over the hosted image, which is not the Windows wallpaper |
 | Real system audio reaches the shader | **VISUALLY-VERIFIED** | WASAPI loopback; band matrix; `audioBass`/`audioEnergy` reported per monitor; desktop brightness tracks them |
 | Frames at a sane rate | **HARDWARE-TESTED** | 0.64-0.73 ms per render+present; 30-60 fps; `occluded: 0` |
 | Studio/telemetry control, honest status | **IMPLEMENTED**, **AUTOMATED-TESTED** | `visible` stays `false` / `compositing: "not-verified"` until a screenshot says otherwise |
@@ -118,7 +118,7 @@ wallpaper.
 - **Explorer restart / device loss recovery**: implemented, not exercised on hardware.
 - **Long soak**: not run.
 
-## 7. Gates 0-2 regression
+## 8. Gates 0-2 regression
 
 Rust test suite, frontend tests and `scripts/check.ps1` results are in the completion report
 for the commit that carries this file. No Gate 0-2 contract, test or document was removed.
