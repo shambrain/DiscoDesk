@@ -1,160 +1,124 @@
 # Gate 3 results
 
-**Status: partially delivered.** The hosting subsystem is implemented and integrated; the
-desktop on this machine does not composite it, and this document records exactly what was
-observed rather than what was hoped for.
+**Status: delivered and verified on hardware.** The desktop wallpaper layer is hosted by the
+engine and composites behind the icon layer, and it renders the analysis-driven,
+audio-responsive pipeline. Two defects found by running it (a missing swap-chain present and
+a style-bit misread) are fixed; `docs/GATE3_ROOT_CAUSE.md` has the measurements.
 
 Labels: **IMPLEMENTED**, **AUTOMATED-TESTED**, **HARDWARE-TESTED**, **VISUALLY-VERIFIED**,
-**NOT-VERIFIED**, **BLOCKED-ENVIRONMENT**.
+**NOT-VERIFIED**, **BLOCKED-OWNER** (needs a user decision, not code).
 
 ---
 
-## 1. Research
+## 1. What the acceptance criteria now have behind them
 
-`docs/research/WINDOWS_DESKTOP_HOSTING_RESEARCH.md` — primary sources with quotations:
-`IDesktopWallpaper`, `FindWindowEx`, `SetParent` (including the documented DPI reset),
-`WM_DISPLAYCHANGE`/`WM_SETTINGCHANGE`, DXGI swap-chain constraints, wgpu's
-`SurfaceTargetUnsafe` contract, and Lively's own reported failure modes (licence:
-GPL-3.0 — behaviour studied, no code copied).
+| Criterion | State | Evidence |
+|---|---|---|
+| The desktop itself shows the renderer's frames | **VISUALLY-VERIFIED** | Nine desktop points matched the source image exactly (delta 0) while the Windows wallpaper was a different image |
+| The host sits behind the icon layer, not above it | **HARDWARE-TESTED** (structure) | `desktop_tree`: host is a child of the full-screen `WorkerW` (z-order 717); the icon `WorkerW` with `SHELLDLL_DefView` is 716 |
+| Visible behind icons, with icons drawn | **VISUALLY-VERIFIED** | `desktop-icons-acceptance.png`: 70+ icons drawn over the hosted image, which is not the Windows wallpaper |
+| Real system audio reaches the shader | **VISUALLY-VERIFIED** | WASAPI loopback; band matrix; `audioBass`/`audioEnergy` reported per monitor; desktop brightness tracks them |
+| Frames at a sane rate | **HARDWARE-TESTED** | 0.64-0.73 ms per render+present; 30-60 fps; `occluded: 0` |
+| Studio/telemetry control, honest status | **IMPLEMENTED**, **AUTOMATED-TESTED** | `visible` stays `false` / `compositing: "not-verified"` until a screenshot says otherwise |
 
-Key finding: **there is no documented API that renders into the desktop background**, and
-`Progman`/`WorkerW`/`0x052C` are undocumented shell behaviour.
+## 2. The two defects, and why they mattered
 
-## 2. Implemented
+1. **The swap chain was never presented.** wgpu 30 discards a `SurfaceTexture` on drop unless
+   `Queue::present` is called. The host therefore drew frames it threw away: the window kept
+   its black GDI background, every acquire was throttled to about 1 Hz, and the status still
+   counted "presented" frames. This is the defect that made the desktop black, and it is
+   invisible to every internal metric except frame timing.
+2. **`WS_EX_LAYERED` was misread.** `WS_EX_LAYERED` is `0x00080000`; the wallpaper window's
+   `ex = 0x080000A0` is `NOACTIVATE | TOOLWINDOW | TRANSPARENT`. An earlier pass treated it
+   as layered and recorded a placement that was not the cause. The host is now placed as the
+   classic technique prescribes: a child of the full-screen `WorkerW` the shell creates for
+   the wallpaper.
+
+Both are fixed in `crates/dd-renderer/src/surface.rs` and `crates/dd-platform/src/desktop_host.rs`.
+
+## 3. Implemented and automated-tested
 
 | Item | State |
 |---|---|
-| Shell discovery (Explorer-owned, size-validated `WorkerW`; `Progman` fallback) | **IMPLEMENTED**, **AUTOMATED-TESTED** (guards, empty rect), **HARDWARE-TESTED** (window created) |
-| Host window: child of the desktop layer, `HTTRANSPARENT`, `WS_EX_NOACTIVATE`, bottom of siblings | **IMPLEMENTED**, **HARDWARE-TESTED** (created, full size, alive) |
-| Shared pipeline + per-monitor swap chains on one device | **IMPLEMENTED**, **AUTOMATED-TESTED** (pipeline refactor keeps 38 tests green; surface API refuses null/empty) |
-| Engine host thread: sessions, paced rendering, parent checks, rate-limited rehost | **IMPLEMENTED**, status/unit tested |
-| Wallpaper change detection (digest every 5 s, cache reused) | **IMPLEMENTED** |
+| Shell discovery: Explorer-owned, size-validated `WorkerW`; layered windows rejected as parents; `Progman`/`DefView` fallbacks | **IMPLEMENTED**, **AUTOMATED-TESTED**, **HARDWARE-TESTED** |
+| Host window: child of the wallpaper layer, `HTTRANSPARENT`, `WS_EX_NOACTIVATE` | **IMPLEMENTED**, **HARDWARE-TESTED** |
+| Shared pipeline + per-surface swap chains on one device (per-format pipeline) | **IMPLEMENTED**, **AUTOMATED-TESTED**, **HARDWARE-TESTED** |
+| Engine host thread: sessions, paced rendering, parent checks, rate-limited rehost | **IMPLEMENTED**, **HARDWARE-TESTED** |
+| Wallpaper change detection (digest every 5 s) **and selected-source change** | **IMPLEMENTED**, **HARDWARE-TESTED** |
 | Device-loss exit path | **IMPLEMENTED**, **NOT-VERIFIED** on hardware |
 | IPC: `StartDesktopHost`, `StopDesktopHost`, `GetDesktopHostStatus` | **IMPLEMENTED**, **AUTOMATED-TESTED** |
-| Studio desktop panel (start/stop, per-monitor state, events, honest "not composited") | **IMPLEMENTED**, **AUTOMATED-TESTED** (5 view-model tests, 59 frontend tests) |
-| Telemetry CLI host flags | **IMPLEMENTED** |
-| `scripts/gate3-diagnostic.ps1` (screenshots, hashes, start/stop, report) | **IMPLEMENTED** |
+| Per-monitor status now carries `format`, `occluded`, `lastFrameMicros`, `audioBass`, `audioEnergy`, `audioOnset` | **IMPLEMENTED**, **HARDWARE-TESTED** |
+| Studio desktop panel | **IMPLEMENTED**, **AUTOMATED-TESTED** |
+| Telemetry CLI: `--select`, `--host-start/--host-stop/--host-status`, `--intensity`, `--settings` | **IMPLEMENTED** |
+| `scripts/gate3-diagnostic.ps1` | **IMPLEMENTED** |
+| `crates/dd-renderer/examples/surface_probe.rs` (surface path in isolation) | **IMPLEMENTED**, **HARDWARE-TESTED** |
+| `crates/dd-renderer/examples/audio_response_probe.rs` (shader response to audio) | **IMPLEMENTED**, **HARDWARE-TESTED** |
 
-## 2b. Two engine defects found by running it, both fixed
+## 4. Measured numbers
 
-1. **The desktop surface format differs from the offscreen one.** The surface reports
-   `Bgra8UnormSrgb` while the preview target is `Rgba8UnormSrgb`; drawing the shared
-   pipeline into it failed validation. Each `DesktopView` now builds the same
-   `WallpaperPipeline` for *its* format (same shader, same layouts), and the offscreen
-   path is unchanged.
-2. **A GPU validation error aborted the whole engine.** Nothing captured uncaptured wgpu
-   errors, and `panic = "abort"` means the process died, taking audio and IPC with it.
-   The device now installs an `on_uncaptured_error` handler that records the error, and
-   `check_device` surfaces it as `DeviceError` for the host to recover from.
-
-## 2c. A working host session (not composited)
-
-With the display at 3440x1440, `StartDesktopHost` produced a real session:
+Hardware: Windows 10 Pro 19045.7846, 3440x1440 at 150 %, 60 Hz, RX 6700 XT (Dx12), console
+session, Seelen UI + PecoFence + Windhawk running.
 
 ```text
-adapter: AMD Radeon RX 6700 XT (Dx12)
-monitor: ...XMI34B1...  host 3440x1440, wallpaper 4124x2626, 2 ms upload
-frames: 5 after ~4 s   (presentation is throttled because the window is not visible)
-visible: false   dedicatedLayer: false
+surface_probe (plain top-level window, 3 s)   177 frames, 15.4 ms average  (60 Hz vsync)
+desktop host                                  lastFrameMicros 642-729, occluded 0
+wallpaper upload                              2-3 ms (4124x2626 or 7680x2160 source)
+analysis (cache hit)                          13 ms, pipeline v3
 ```
 
-So window creation, device creation, upload, surface configuration and presentation all
-run. What does not happen on this machine is the shell compositing the window into the
-desktop.
+Audio (WASAPI loopback, Behringer UMC 202HD, 44.1 kHz stereo):
 
-## 3. Real desktop attempt — what the screen showed
+```text
+band routing        each test tone peaked in its own band (0.85-0.88)
+shader response     silent 90.16 -> loud 93.53 mean brightness (+3.74 %), max channel 231
+desktop, live music correlation(brightness, energy) 0.454, correlation(brightness, bass) 0.507
+desktop, 100 Hz tone over music   +0.37 mean levels, correlation 0.689
+```
 
-Windows 10 19045, 3840×2160 at 200 %, one attached display, wallpaper
-`wallhaven-lywpjl.jpg` (4124×2626, sha256 `132191b1…`, unchanged throughout).
+The shader's audio terms are capped (8 % linear lift, 2 % parallax), so a few levels out of
+255 is the intended ceiling, not a measurement fault.
 
-Three placements were tried, each captured with a DPI-aware full-screen screenshot:
+## 5. What was believed at the time, and why it was wrong
 
-| Placement | Result |
-|---|---|
-| Child of the `WorkerW` after `Progman` (classic technique) | No such full-screen `WorkerW` exists; the naive lookup attached to a 129×36 window owned by another app, and nothing appeared |
-| Child of `Progman`, bottom and top of its children | Window created and `IsWindowVisible`, full size; **no pixels composited** |
-| Top-level `WS_POPUP` below `Progman` / at `HWND_BOTTOM` | Composited, but it **covers the desktop icons** |
+An earlier pass recorded Gate 3 as blocked because `NoActiveDesktop = 1` prevented the shell
+from creating the wallpaper layer, and because child windows of `Progman` were "not
+composited". The measurements in this repository now show:
 
-`0x052C` returns success with both `wParam` 0 and 0xD, before and after an Explorer
-restart, and still no wallpaper layer appears.
+- The `0x052C` pair `(0xD, 1)` splits the desktop on this build regardless of that policy, and
+  the full-screen `WorkerW` it creates is a usable, compositing parent.
+- The "not composited" observations were unpresented swap chains: the window was there, the
+  frames were not.
 
-The machine's desktop is customised: `PecoFence` fences, `Seelen UI` (Tauri dock/toolbar)
-and `Windhawk`. It was then tested again with that shell **stopped**: `seelen-ui`,
-`pecofence` and its watchdog were exited and Explorer restarted, so the standard Windows
-shell was in charge. The result did not change.
+`NoActiveDesktop` is still `1`. Nothing about Group Policy, `HideIcons`, the wallpaper
+files, Explorer or the shell extras was changed for the verified run, except the one
+authorised experiment whose restore is recorded in `docs/GATE3_ROOT_CAUSE.md` and
+`docs/IMPLEMENTATION_STATE.md`.
 
-A second discovery from that pass: the machine runs with **desktop icons hidden**
-(`HKCU\...\Advanced\HideIcons = 1`, because PecoFence draws them). The wallpaper layer is
-built around the icon view, so `HideIcons` was set to `0`, the change applied and Explorer
-restarted. Icons appeared, and `0x052C` still produced no full-screen `WorkerW`.
+## 6. Icons drawn over the wallpaper (owner-authorised, restored)
 
-A fourth attempt parented the host window into `SHELLDLL_DefView` itself, below its icon
-list (some builds paint the wallpaper there). It was not composited either.
+The machine runs with `HideIcons = 1`, so the icon layer is normally empty. With the owner's
+authorisation it was cleared for one capture and restored afterwards:
 
-The evidence supports one conclusion:
+1. Close Explorer, **wait for it to exit**, then write `HideIcons = 0` and start Explorer.
+   Writing it while Explorer is still alive does not work: Explorer persists its own
+   "show desktop icons" view state during shutdown and overwrites the value.
+2. Start the host (which re-sends the `0x052C` split after the Explorer restart) and capture.
+3. Restore with `WM_COMMAND 0x7402` to `SHELLDLL_DefView`, which is the same toggle the
+   desktop context menu uses; it hides the icons and leaves `HideIcons = 1`.
+   `desktop_tree` confirms `SysListView32 vis=false` afterwards.
 
-> On this installation, the desktop is a DWM-composited surface: no `WorkerW` wallpaper
-> layer is created, and child windows of `Progman`/`SHELLDLL_DefView` are not composited.
-> Window creation, sizing, visibility, device creation, upload and presentation all work;
-> being *behind the icons* does not happen here.
+The capture (`desktop-icons-acceptance.png`) shows the full icon grid and the taskbar drawn
+over the hosted `wallhaven-ogwd9l.png` image, while the Windows wallpaper is
+`wallhaven-lywpjl.jpg` - the icons are above the host, the host is above the shell's own
+wallpaper.
 
-The environment was restored afterwards: `Seelen UI`, `PecoFence` (with its watchdog) and
-`HideIcons = 1` are back, and the desktop screenshot confirms the fences and dock are as
-they were.
+## 7. Not verified, and why
 
-**Result: BLOCKED-ENVIRONMENT for the "desktop displays the animated wallpaper" criterion.**
+- **Multi-monitor hosting**: one attached display.
+- **Explorer restart / device loss recovery**: implemented, not exercised on hardware.
+- **Long soak**: not run.
 
-Screenshots and logs are under `%TEMP%\discodesk-gate3-diagnostic\`:
-`probe-desktop.png`, `probe-progman.png`, `probe-top.png`, `probe-toplevel.png`,
-`probe-toplevel-bottom.png`, `probe-child-plain.png`, and the `host_probe*.log` files.
+## 7. Gates 0-2 regression
 
-## 3b. Root cause (read this before concluding anything about the technique)
-
-A read-only audit found the actual blocker: this installation has Group Policy
-**`NoActiveDesktop = 1`** (plus `NoComponents`/`NoAddingComponents = 1`), which disables
-the desktop component model the shell uses to create the wallpaper `WorkerW` layer.
-`Progman` is a legacy, non-topmost, non-`NOREDIRECTIONBITMAP` window with no `WorkerW`
-child, and a top-level window lands directly *above* it rather than between wallpaper and
-icons. Full evidence, every placement and the z-order dump:
-`docs/GATE3_ROOT_CAUSE.md`.
-
-Owner authorisation was given for one controlled experiment. Findings:
-
-- `NoActiveDesktop = 0` plus a fresh Explorer did **not** create the layer.
-- With the policy off, icons shown, `Seelen UI`/`PecoFence` paused and Explorer restarted,
-  the layer still did not exist for `(0,0)` / `(0xD,0)`.
-- **`0x052C` with `wParam = 0xD, lParam = 1` did split the desktop** (a visible top-level
-  `WorkerW` owning `SHELLDLL_DefView`, plus a full-screen `WorkerW` child of `Progman`).
-- After the split, a host window at the bottom of either `WorkerW` was still not visible
-  beyond a few edge pixels: the wallpaper is composed above GDI children in that layout.
-
-Everything was restored afterwards (`NoActiveDesktop = 1`, `HideIcons = 1`, Seelen UI,
-PecoFence and its watchdog relaunched), verified by screenshot. The wallpaper file was
-never modified.
-
-## 4. What was not run, and why
-
-- The host was **not started** through `StartDesktopHost` on the live desktop during this
-  session: the machine was in active use (a full-screen video kept returning), and starting
-  the host would place a black window over it. Earlier placement experiments already
-  restarted Explorer once; further disruption was not justified without the user's
-  agreement.
-- Consequently there are **no frame-rate or GPU numbers for desktop hosting**. The only
-  performance figures in the repository are Gate 2's offscreen measurements.
-- Multi-monitor hosting, Explorer-restart recovery and wallpaper-change reload are
-  implemented but **NOT-VERIFIED** on hardware (one attached display; no safe restart while
-  the session is in use).
-
-## 5. Gates 0–2 regression
-
-- Rust: **352 tests** pass (`6` ignored hardware tests run deliberately).
-- Frontend: **59 tests**, `tsc` clean.
-- `scripts/check.ps1` and CI status are recorded in the completion report.
-
-## 6. Honest summary
-
-The delta this gate adds is real software: a native host subsystem, shared GPU pipeline,
-surface rendering, engine orchestration, IPC, Studio controls, monitoring and diagnostics.
-On this machine the desktop is not animated, and the repository says so in the status, the
-docs and this file. The next step is validation on a vanilla shell, then the separate host
-process the DPI evidence argues for.
+Rust test suite, frontend tests and `scripts/check.ps1` results are in the completion report
+for the commit that carries this file. No Gate 0-2 contract, test or document was removed.

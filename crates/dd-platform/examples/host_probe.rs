@@ -36,6 +36,12 @@ fn main() {
     );
 
     let at_top = std::env::args().any(|argument| argument == "--top");
+    if let Some((parent, dedicated, layered)) = dd_platform::desktop_host::desktop_window() {
+        println!(
+            "discovery: parent={:#x} dedicated={dedicated} layeredWallpaper={layered}",
+            parent.0 as isize
+        );
+    }
     // Magenta: no wallpaper or shell surface uses it, so it is unmistakable in a
     // screenshot.
     let created = if at_top {
@@ -52,10 +58,12 @@ fn main() {
     };
     let (width, height) = host.client_size();
     println!(
-        "host window: {}x{} alive={}",
+        "host window: {}x{} alive={} parent={:#x} dedicated={}",
         width,
         height,
-        host.is_alive()
+        host.is_alive(),
+        host.raw_parent(),
+        host.is_dedicated_layer()
     );
 
     let deadline = Instant::now() + Duration::from_secs(seconds);

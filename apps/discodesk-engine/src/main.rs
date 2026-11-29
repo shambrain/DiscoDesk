@@ -9,9 +9,9 @@
 //!    renderer (Gate 2), and serves preview frames as encoded images.
 //! 5. Serves the versioned command protocol until `ShutdownEngine` arrives.
 //!
-//! It owns **no desktop wallpaper surface**. Placing rendered frames behind the
-//! desktop icons is Gate 3, and `GetPlatformCapabilities` keeps reporting
-//! `wallpaperHosting: false` until that exists.
+//! It owns the desktop wallpaper host as well (Gate 3): `StartDesktopHost` places a
+//! child window in the shell's wallpaper layer and presents the same pipeline there.
+//! `GetPlatformCapabilities` reports `wallpaperHosting: true` on Windows.
 //!
 //! # Shutdown
 //!
@@ -522,17 +522,18 @@ fn handle(
         Command::GetPlatformCapabilities => {
             // Capabilities are reported from real interfaces, not guesses. Audio
             // capture works, so it is supported; per-application capture needs
-            // Windows build 20348+ and is probed in Gate 6; wallpaper *hosting* is
-            // Gate 3 and is therefore unsupported, not "unknown".
+            // Windows build 20348+ and is probed in Gate 6; desktop wallpaper hosting
+            // ships on Windows, and other platforms report it unsupported rather than
+            // "unknown".
             let hosting = dd_platform::host::capabilities();
             let body = json!({
                 "probed": true,
                 "os": std::env::consts::OS,
                 "note": "wallpaper hosting is implemented at Gate 3 (desktop host)",
-                "wallpaperHosting": false,
+                "wallpaperHosting": hosting.wallpaper_hosting,
                 "systemAudioCapture": cfg!(windows),
                 "perAppAudioCapture": "unknown",
-                "wallpaperChangeDetection": false,
+                "wallpaperChangeDetection": cfg!(windows),
                 "hosting": hosting,
             });
             (ResponseEnvelope::ok(request_id, Some(body)), false)
@@ -876,9 +877,9 @@ mod tests {
         );
         let body = response.result.expect("capability body");
         assert_eq!(body["probed"], json!(true));
-        // Gate 2 implements the renderer and preview, not the desktop host.
-        assert_eq!(body["wallpaperHosting"], json!(false));
-        assert_eq!(body["hosting"]["wallpaperHosting"], json!(false));
+        // Gate 3 ships the desktop host on Windows; other platforms report it honestly.
+        assert_eq!(body["wallpaperHosting"], json!(cfg!(windows)));
+        assert_eq!(body["hosting"]["wallpaperHosting"], json!(cfg!(windows)));
         assert_eq!(body["systemAudioCapture"], json!(cfg!(windows)));
         // Per-application capture is not probed yet, and "unknown" is not
         // "unsupported".

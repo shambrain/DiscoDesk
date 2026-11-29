@@ -19,9 +19,11 @@
 #
 # Exit codes: 0 all checks passed, 1 a check failed, 2 setup failed.
 #
-# `visible` is reported honestly. On a desktop whose shell does not expose the wallpaper
-# layer, the host window is created but the status says it is not composited, and the
-# report records that instead of claiming animation.
+# `visible` is reported honestly: the engine answers `false` with
+# `compositing: "not-verified"` because internal counters cannot prove what the compositor
+# shows. This script captures the desktop before, during and after hosting so the
+# composite can be judged from pixels. The user's wallpaper is never modified, so the
+# desktop returns to it as soon as hosting stops.
 [CmdletBinding()]
 param(
     [string]$OutDir = (Join-Path $env:TEMP 'discodesk-gate3-diagnostic'),
@@ -138,13 +140,14 @@ try {
     Set-Check 'host-monitors' (@($final.monitors).Count -gt 0) "$(@($final.monitors).Count) monitor session(s)"
     Set-Check 'host-frames' ([int]$final.frames -gt 0) "frames=$($final.frames)"
     Set-Check 'host-adapter' ($null -ne $final.adapter) $(if ($null -ne $final.adapter) { $final.adapter.name } else { 'no adapter' })
-    # Visibility is recorded, not required: this desktop may not expose the layer.
+    # Visibility is recorded from the screenshot comparison a person can inspect; the
+    # engine's own `visible` stays false until capture proves it.
     $visible = $final.visible -eq $true
     $checks['host-composited'] = [ordered]@{
         passed = $true
-        detail = if ($visible) { 'the shell is compositing the host layer' } else { 'NOT composited by this shell; the window exists, the desktop is unchanged' }
+        detail = if ($visible) { 'the engine reported a verified composite' } else { 'see desktop-hosting.png; visibility is established by the capture, not the status' }
     }
-    if (-not $visible) { $notes.Add('The desktop did not composite the host window. See docs/research/WINDOWS_DESKTOP_HOSTING_RESEARCH.md section 8.') }
+    if (-not $visible) { $notes.Add('Compare desktop-hosting.png with the source wallpaper; the engine only claims visibility after a capture.') }
 
     Write-Step 'Stopping desktop hosting'
     $stopped = Get-CliJson -Arguments @('--host-stop')

@@ -187,14 +187,15 @@ pub fn enable_per_monitor_dpi() -> bool {
 /// The sequence is:
 ///
 /// 1. Ask `Progman` to spawn the spare `WorkerW` (`0x052C`).
-/// 2. Find the top-level window that contains `SHELLDLL_DefView` (the icon host).
-/// 3. Return the next `WorkerW` *below* it in Z-order, which is the window the shell
-///    paints the wallpaper in.
+/// 2. Find an Explorer-owned, full-screen top-level `WorkerW` that does not host
+///    `SHELLDLL_DefView` and is not layered. That is the wallpaper layer on the classic
+///    layout, and the window this host uses on the measured machine.
+/// 3. Otherwise look for a full-screen `WorkerW` child of `Progman`, then for the
+///    top-level window that owns `SHELLDLL_DefView`.
 ///
-/// If step 3 finds nothing (some shell versions), the window that owns
-/// `SHELLDLL_DefView` itself is used, and if that is `Progman`, so be it. The caller
-/// must verify the result with [`HostWindow::create`], which fails rather than
-/// attaching to a window that cannot host.
+/// The caller must verify the result with [`HostWindow::create`], which fails rather than
+/// attaching to a window that cannot host. `Progman` and `SHELLDLL_DefView` are last
+/// resorts that exist, render, and are reported as not being a dedicated wallpaper layer.
 #[must_use]
 pub fn desktop_window() -> Option<(HWND, bool, bool)> {
     // SAFETY: every call is a documented window query or SendMessageTimeout; every
@@ -229,18 +230,9 @@ pub fn desktop_window() -> Option<(HWND, bool, bool)> {
                 return Some((candidate, true, false));
             }
 
-            // 2. The top-level WorkerW that now owns SHELLDLL_DefView. Once the shell has
-            //    split the desktop, this window is the visible desktop surface; a child
-            //    placed at the bottom of its children sits below the icon view.
-            if let Some(owner) = find_defview_workerw() {
-                return Some((owner, true, false));
-            }
-
-            // 3. A WorkerW inside Progman (raised-desktop layout).
-            // A layered full-screen WorkerW inside Progman is where this shell paints the
-            // wallpaper. A GDI child placed *above* it is between the wallpaper and the
-            // icon layer (the icons live in a separate top-level WorkerW after the split),
-            // which is the one arrangement that is both visible and behind the icons.
+            // 2. A full-screen WorkerW child of Progman (raised-desktop layout). A GDI
+            // child placed above it can be visible between the shell's own painting and
+            // the icons, so it is worth trying when the classic layer is absent.
             if let Ok(worker) = FindWindowExW(Some(progman), None, w!("WorkerW"), PCWSTR::null())
                 && !worker.is_invalid()
                 && window_is_large(worker)
@@ -249,14 +241,22 @@ pub fn desktop_window() -> Option<(HWND, bool, bool)> {
                 let split = defview_parent_is_not(progman);
                 return Some((progman, true, layered && split));
             }
+
+            // 3. The top-level WorkerW that owns SHELLDLL_DefView. Only usable when it is
+            //    not layered: a layered window cannot composite children.
+            if let Some(owner) = find_defview_workerw()
+                && !window_is_layered(owner)
+            {
+                return Some((owner, true, false));
+            }
         }
 
-        // 3. No dedicated layer. DefView can be the wallpaper painter on some builds.
+        // 4. No dedicated layer. DefView can be the wallpaper painter on some builds.
         if let Some(defview) = find_defview() {
             return Some((defview, false, false));
         }
 
-        // 4. Last resort: Progman.
+        // 5. Last resort: Progman.
         Some((progman, false, false))
     }
 }
@@ -421,6 +421,12 @@ unsafe extern "system" fn enum_workerw(window: HWND, parameter: LPARAM) -> windo
             return windows::core::BOOL(1);
         }
 
+        // A layered window cannot composite children, so it is useless as a parent even
+        // though it is a full-screen wallpaper surface.
+        if window_is_layered(window) {
+            return windows::core::BOOL(1);
+        }
+
         // And it must not be the window that holds the icons.
         if FindWindowExW(Some(window), None, w!("SHELLDLL_DefView"), PCWSTR::null()).is_ok() {
             return windows::core::BOOL(1);
@@ -553,11 +559,12 @@ impl HostWindow {
                 return Err("the wallpaper host window handle is not a window".to_owned());
             }
 
-            // New children are created on top. When the shell paints the wallpaper in a
-            // layered WorkerW inside Progman and the icons live in a separate top-level
-            // WorkerW, being at the top of Progman's children puts the host between the
-            // wallpaper and the icons. Otherwise it goes to the bottom, so it stays behind
-            // the icon view that lives inside Progman.
+            // New children are created on top, so the position has to be stated. A child of
+            // the classic wallpaper layer goes to the bottom: that window is already below
+            // the top-level icon layer, and the bottom keeps the host behind everything the
+            // parent paints. When the host is placed inside `Progman` above a layered
+            // sibling, it goes to the top instead; the icons then live in a separate window
+            // above both.
             let insert_after = if place_on_top {
                 windows::Win32::UI::WindowsAndMessaging::HWND_TOP
             } else {
@@ -592,6 +599,15 @@ impl HostWindow {
     #[must_use]
     pub fn raw_handle(&self) -> isize {
         self.hwnd.0 as isize
+    }
+
+    /// The parent window handle, as a raw `isize` for diagnostics.
+    ///
+    /// Which window the host ended up under decides whether the shell can composite it,
+    /// so diagnostics need to report the actual parent rather than the intent.
+    #[must_use]
+    pub fn raw_parent(&self) -> isize {
+        self.parent.0 as isize
     }
 
     /// Whether the window is on a dedicated wallpaper layer (`WorkerW`), rather than a

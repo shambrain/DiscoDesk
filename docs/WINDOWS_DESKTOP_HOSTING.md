@@ -1,8 +1,9 @@
 # Windows desktop hosting
 
-**Status:** implemented in the engine, wired to the Studio and the telemetry CLI, and
-unit-tested. **Visual verification on this machine is not achieved** — see §6 and
-`docs/GATE3_RESULTS.md`. Nothing below claims otherwise.
+**Status:** implemented in the engine, wired to the Studio and the telemetry CLI,
+unit-tested, and **visually verified on this machine**: the desktop renders the pipeline's
+frames behind the icon layer. Measurements and the two defects that were fixed are in §6
+and `docs/GATE3_RESULTS.md`.
 
 Decision record: `docs/ADR/0015`. Research and sources:
 `docs/research/WINDOWS_DESKTOP_HOSTING_RESEARCH.md`.
@@ -30,10 +31,12 @@ window.
 
 ## 2. Placement
 
-1. Send `0x052C` to `Progman` (first `wParam = 0xD`, then `0`). Undocumented.
-2. Find an Explorer-owned top-level `WorkerW` that covers at least 640×480 and does not
-   contain `SHELLDLL_DefView`. That is the wallpaper layer; typical desktop apps also own
-   tiny `WorkerW` message windows, which must be rejected.
+1. Send `0x052C` to `Progman` (measured pair: `wParam = 0xD, lParam = 1`; the others are
+   kept as fallbacks). Undocumented.
+2. Find an Explorer-owned top-level `WorkerW` that covers at least 640×480, does not
+   contain `SHELLDLL_DefView`, and is not `WS_EX_LAYERED` (a layered window cannot composite
+   children). That is the wallpaper layer; typical desktop apps also own tiny `WorkerW`
+   message windows, which must be rejected.
 3. Parent a `WS_CHILD` host window into it, sized to the monitor, sent to the bottom of
    the parent's children, `WS_EX_NOACTIVATE`, and `WM_NCHITTEST → HTTRANSPARENT`.
 4. If step 2 finds nothing, parent into `Progman` and record `dedicatedLayer: false`.
@@ -78,29 +81,36 @@ place itself must say so — which it does, per monitor, in the status.
 
 ## 6. What this machine showed
 
-Windows 10 19045, one display (3840×2160 at 200 % for most of the session, then
-3440×1440 at 150 %), with a customised shell (`PecoFence`, `Seelen UI`, `Windhawk`).
+Windows 10 Pro 19045.7846, 3440×1440 at 150 %, one display, 60 Hz, RX 6700 XT (Dx12), with
+a customised shell (`PecoFence`, `Seelen UI`, `Windhawk`) all left running.
 
-- `0x052C` succeeds but **no full-screen `WorkerW` appears**, before or after an Explorer
-  restart.
-- A host window parented to `Progman` is created, is `IsWindowVisible`, is full size, and
-  is **not composited** on screen.
-- A host window parented into `SHELLDLL_DefView` below its icon list is not composited
-  either.
-- A top-level host window is composited and covers the icons, at `HWND_BOTTOM` too.
-- With `Seelen UI` and `PecoFence` stopped and the **standard Windows shell** in charge
-  (Explorer restarted), the result was identical.
-- The machine normally runs with desktop icons hidden (`HideIcons = 1`). Showing them and
-  restarting Explorer did **not** make the wallpaper layer appear.
+- `0x052C` with `(0xD, 1)` splits the desktop: the icon `WorkerW` becomes a separate
+  top-level window, and a full-screen `WorkerW` owned by `Progman` becomes the wallpaper
+  layer. Earlier sessions only tried `(0, 0)` and `(0xD, 0)`, which this build accepts and
+  ignores.
+- The wallpaper `WorkerW` reports `ex = 0x080000A0`. That is
+  `WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT`; `WS_EX_LAYERED` is
+  `0x00080000`, so it is **not** layered. An earlier pass read the high bit as layered.
+- The host window is a child of that layer, at the bottom of its siblings. `desktop_tree`
+  shows it as `DiscoDeskWallpaperHost ... vis=true` under the wallpaper layer.
+- **The desktop displays the rendered wallpaper.** With the Windows wallpaper set to
+  `wallhaven-lywpjl.jpg` and the host rendering `wallhaven-ogwd9l.png`, nine desktop
+  sample points matched the host's source image exactly (channel delta 0).
+- The first working run was black and slow until `Queue::present` was called: wgpu 30
+  discards a `SurfaceTexture` that is dropped without presenting. Frame timing was the
+  only internal symptom (~1 s per frame, `occluded: 0`).
+- Real system audio (WASAPI loopback) reaches the shader: the six bands route correctly,
+  and the desktop strip's brightness tracks the smoothed bass and energy
+  (`audioBass`/`audioEnergy` are in the per-monitor status).
 
-A real host session does run: device created, one 3440×1440 surface, the 4124×2626
-wallpaper uploaded in 2 ms, frames presenting. The shell simply does not composite the
-window into the desktop.
+After the fix: 0.64-0.73 ms per render+present at 30-60 fps, and a standalone surface probe
+presents 177 frames in 3 s (60 Hz vsync).
 
-So the host is implemented and reports `dedicatedLayer: false` here. The desktop is not
-animated on this machine, and the product must not say it is. What a vanilla shell does
-is not something this machine can demonstrate; that verification requires a machine with
-the standard Explorer wallpaper layer.
+The machine runs with desktop icons hidden (`HideIcons = 1`) by the user's own shell setup.
+With the owner's authorisation that was cleared for one capture, which shows the icon grid
+drawn over the hosted image (`desktop-icons-acceptance.png`), and then restored. See
+`docs/GATE3_RESULTS.md` §6 for the exact sequence, including the Explorer-shutdown
+overwrite that makes the naive registry write fail.
 
 ## 7. Troubleshooting
 

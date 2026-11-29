@@ -14,9 +14,8 @@
 //!
 //! # What it deliberately does not do
 //!
-//! * No window, no swapchain, no desktop host. Gate 2 renders offscreen; the
-//!   Windows wallpaper host is Gate 3. `dd_platform::host::capabilities()` reports
-//!   `wallpaperHosting: false` and the UI shows that.
+//! * No window creation and no desktop placement here. This crate renders; the
+//!   Windows host in `dd-platform` owns the window and the swap chain.
 //! * No AI depth. The depth input is the labelled heuristic from `dd-analysis`.
 //! * No raw audio. It receives normalised bands and envelopes only.
 //!

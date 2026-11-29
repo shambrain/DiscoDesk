@@ -101,9 +101,22 @@ struct Cli {
     #[arg(long, value_name = "on|off")]
     reduced_motion: Option<String>,
 
+    /// Set the motion intensity, 0..=1, then print the render telemetry.
+    #[arg(long, value_name = "0..1")]
+    intensity: Option<f32>,
+
+    /// Merge a JSON object of render settings (for example `{"particles":0}`), then
+    /// print the render telemetry. Diagnostic and automation use.
+    #[arg(long, value_name = "JSON")]
+    settings: Option<String>,
+
     /// Print the desktop host status and exit.
     #[arg(long)]
     host_status: bool,
+
+    /// Select a wallpaper file to load and host, then start hosting.
+    #[arg(long, value_name = "PATH")]
+    select: Option<String>,
 
     /// Start desktop hosting, print the status, then exit.
     #[arg(long)]
@@ -147,6 +160,21 @@ fn run(cli: &Cli, endpoint: &str) -> Result<ExitCode, String> {
 
     let mut request_id = 10_u64;
 
+    if let Some(path) = &cli.select {
+        let payload = serde_json::json!({ "source": path });
+        let selected = request(
+            transport.as_mut(),
+            request_id,
+            "SelectWallpaper",
+            Some(payload),
+        )?;
+        request_id = request_id.wrapping_add(1).max(1);
+        if !cli.host_start {
+            print_response(cli.json, &selected);
+            return Ok(ExitCode::SUCCESS);
+        }
+    }
+
     if cli.host_start || cli.host_stop || cli.host_status {
         let command = if cli.host_start {
             "StartDesktopHost"
@@ -160,7 +188,11 @@ fn run(cli: &Cli, endpoint: &str) -> Result<ExitCode, String> {
         return Ok(ExitCode::SUCCESS);
     }
 
-    if cli.motion.is_some() || cli.reduced_motion.is_some() {
+    if cli.motion.is_some()
+        || cli.reduced_motion.is_some()
+        || cli.intensity.is_some()
+        || cli.settings.is_some()
+    {
         let telemetry = request(transport.as_mut(), request_id, "GetRenderTelemetry", None)?;
         let mut settings = telemetry
             .result
@@ -173,6 +205,23 @@ fn run(cli: &Cli, endpoint: &str) -> Result<ExitCode, String> {
         }
         if let Some(value) = &cli.reduced_motion {
             settings["reducedMotion"] = Value::Bool(parse_switch("--reduced-motion", value)?);
+        }
+        if let Some(value) = cli.intensity {
+            if !(0.0..=1.0).contains(&value) {
+                return Err(format!("--intensity must be between 0 and 1, got {value}"));
+            }
+            settings["intensity"] = serde_json::json!(value);
+        }
+        if let Some(raw) = &cli.settings {
+            let patch: Value = serde_json::from_str(raw)
+                .map_err(|err| format!("--settings is not valid JSON: {err}"))?;
+            let Value::Object(patch) = patch else {
+                return Err("--settings must be a JSON object".to_owned());
+            };
+            let Value::Object(target) = &mut settings else {
+                return Err("the engine's settings are not an object".to_owned());
+            };
+            target.extend(patch);
         }
         request_id = request_id.wrapping_add(1).max(1);
         let applied = request(

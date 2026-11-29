@@ -33,7 +33,6 @@
 //! `visible: false` in its status when the parent is `Progman` rather than claiming the
 //! desktop is animated. Nothing here reports success it cannot observe.
 
-#[cfg(test)]
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -58,7 +57,7 @@ const REHOST_COOLDOWN: Duration = Duration::from_secs(2);
 const WALLPAPER_SCAN_INTERVAL: Duration = Duration::from_secs(5);
 
 /// One monitor attached to the host, as reported to clients.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MonitorStatus {
     /// The shell's monitor id.
@@ -77,6 +76,23 @@ pub struct MonitorStatus {
     /// `Progman`. When false the window exists but the shell is not compositing it as a
     /// wallpaper layer, and the status says so.
     pub dedicated_layer: bool,
+    /// Frames the swap chain refused because it was occluded or timed out.
+    ///
+    /// A non-zero count with few presented frames means the shell is not letting this
+    /// window present, not that the renderer is slow.
+    pub occluded: u64,
+    /// Time spent in the last render and present call, in microseconds.
+    pub last_frame_micros: u64,
+    /// The smoothed audio energy the shader received on the last frame, `0..=1`.
+    ///
+    /// This is the response *after* attack/release smoothing, i.e. exactly the value
+    /// that reached the uniform buffer. It proves the audio path is connected; the
+    /// band values from the capture API prove the input was real.
+    pub audio_energy: f32,
+    /// The smoothed bass the shader received on the last frame, `0..=1`.
+    pub audio_bass: f32,
+    /// The decaying transient pulse the shader received on the last frame, `0..=1`.
+    pub audio_onset: f32,
     /// Last error for this monitor, if any.
     pub error: Option<String>,
 }
@@ -149,6 +165,8 @@ struct MonitorSession {
     last_step: Instant,
     clock: f32,
     frames: u64,
+    occluded: u64,
+    last_frame_micros: u64,
     dedicated_layer: bool,
     error: Option<String>,
 }
@@ -331,6 +349,7 @@ fn host_thread(
         // display change, so the analysis cache does the expensive part at most once per
         // distinct image.
         let mut wallpaper_changed = false;
+        let mut source_changed = false;
         if last_scan.elapsed() >= WALLPAPER_SCAN_INTERVAL {
             last_scan = Instant::now();
             if let Ok(source) = dd_platform::default_source()
@@ -343,19 +362,53 @@ fn host_thread(
                 }
                 last_digest = Some(snapshot.digest.clone());
             }
+
+            // The user-selected source can change while hosting (Studio picks another
+            // wallpaper) without touching the desktop setting, so it is compared on the
+            // same slow timer rather than every frame.
+            let preferred = render
+                .selected()
+                .ok()
+                .flatten()
+                .map(|(path, monitor)| (PathBuf::from(path), monitor));
+            if let Some((chosen, monitor_id)) = &preferred
+                && !sessions.is_empty()
+                && sessions.iter().any(|session| {
+                    let applies = monitor_id
+                        .as_deref()
+                        .is_none_or(|id| id == session.monitor_id.as_str());
+                    applies
+                        && session.path.as_deref().map(std::path::Path::new)
+                            != Some(chosen.as_path())
+                })
+            {
+                source_changed = true;
+                record_event(&state, "selected wallpaper changed; reloading");
+            }
         }
 
         let need_rehost = sessions.is_empty()
             || sessions
                 .iter()
                 .any(|session| !session.host.is_alive() || !session.host.parent_alive());
-        let topology_changed = events.display_changed || wallpaper_changed;
+        let topology_changed = events.display_changed || wallpaper_changed || source_changed;
 
         if (need_rehost || topology_changed) && last_rehost.elapsed() >= REHOST_COOLDOWN {
             last_rehost = Instant::now();
             drop(sessions);
             sessions = Vec::new();
-            match build_sessions(&renderer, &pipeline, &state) {
+            // A source the user explicitly selected wins over the desktop setting, so a
+            // solid-colour desktop can still host a chosen wallpaper. The selection may
+            // name one monitor; without an id it applies to every monitor.
+            let preferred = render
+                .selected()
+                .ok()
+                .flatten()
+                .map(|(path, monitor)| (PathBuf::from(path), monitor));
+            let preferred_ref = preferred
+                .as_ref()
+                .map(|(path, monitor)| (path.as_path(), monitor.as_deref()));
+            match build_sessions(&renderer, &pipeline, &state, preferred_ref) {
                 Ok(built) => {
                     sessions = built;
                     record_event(&state, "host windows created");
@@ -393,13 +446,17 @@ fn host_thread(
             session.clock += dt;
             session.response.update(&input, dt);
 
-            if let Err(err) = renderer.render(
+            let render_started = Instant::now();
+            let rendered = renderer.render(
                 &mut session.view,
                 budget,
                 &session.response,
                 session.clock,
                 dt,
-            ) {
+            );
+            session.last_frame_micros = render_started.elapsed().as_micros() as u64;
+            session.occluded = session.view.frames_occluded();
+            if let Err(err) = rendered {
                 // A lost device invalidates every surface; stop and let the next start
                 // rebuild cleanly rather than looping on a dead device.
                 session.error = Some(format!("render failed: {err}"));
@@ -434,10 +491,15 @@ fn host_thread(
 }
 
 /// Creates one session per attached monitor that shows an image.
+///
+/// `preferred` is the source the user selected, with the monitor it was selected for.
+/// When it names a monitor, only that monitor is overridden; a selection without an id
+/// applies to every monitor.
 fn build_sessions(
     renderer: &DesktopRenderer,
     pipeline: &AnalysisPipeline,
     state: &Arc<Mutex<HostState>>,
+    preferred: Option<(&std::path::Path, Option<&str>)>,
 ) -> Result<Vec<MonitorSession>, String> {
     let snapshot = dd_platform::default_source()
         .map_err(|err| format!("wallpaper discovery unavailable: {err}"))?
@@ -446,8 +508,20 @@ fn build_sessions(
 
     let mut sessions = Vec::new();
     for monitor in snapshot.monitors.iter().filter(|m| m.bounds.is_attached()) {
-        let Some(path) = monitor.wallpaper_path.clone().filter(|p| !p.is_empty()) else {
-            continue;
+        let chosen = match preferred {
+            Some((chosen, monitor_id))
+                if monitor_id.is_none_or(|id| id == monitor.monitor_id.as_str()) =>
+            {
+                Some(chosen)
+            }
+            _ => None,
+        };
+        let path = match chosen {
+            Some(chosen) => chosen.display().to_string(),
+            None => match monitor.wallpaper_path.clone().filter(|p| !p.is_empty()) {
+                Some(path) => path,
+                None => continue,
+            },
         };
         let rect = match monitor_rect(&snapshot, &monitor.monitor_id) {
             Some(rect) => rect,
@@ -483,10 +557,11 @@ fn build_sessions(
         record_event(
             state,
             format!(
-                "monitor {}: {}x{} wallpaper {}x{}, {} ms upload",
+                "monitor {}: {}x{} {:?} wallpaper {}x{}, {} ms upload",
                 monitor.monitor_id,
                 width,
                 height,
+                view.format(),
                 image.width,
                 image.height,
                 upload.upload_micros / 1000
@@ -504,6 +579,8 @@ fn build_sessions(
             last_step: Instant::now(),
             clock: 0.0,
             frames: 0,
+            occluded: 0,
+            last_frame_micros: 0,
             dedicated_layer,
             error: None,
         });
@@ -549,6 +626,11 @@ fn publish(state: &Arc<Mutex<HostState>>, sessions: &[MonitorSession]) {
                 frames: session.frames,
                 alive: session.host.is_alive(),
                 dedicated_layer: session.dedicated_layer,
+                occluded: session.occluded,
+                last_frame_micros: session.last_frame_micros,
+                audio_energy: session.response.energy,
+                audio_bass: session.response.bass,
+                audio_onset: session.response.onset,
                 error: session.error.clone(),
             }
         })

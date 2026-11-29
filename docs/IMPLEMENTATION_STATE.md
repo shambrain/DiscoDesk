@@ -1,10 +1,10 @@
 # DiscoDesk implementation state
 
-**Last updated:** 2026-11-28
-**Status:** Gate 0 **met**. Gate 1 (audio capture + deterministic DSP + telemetry) and
+**Last updated:** 2026-11-29
+**Status:** Gates 0-3 **met**. Gate 1 (audio capture + deterministic DSP + telemetry) and
 Gate 2 (wallpaper discovery, analysis + cache, wgpu renderer, Studio preview) are
-**implemented and measured on real hardware**; see §8 and §9. The Windows desktop host
-remains Gate 3 and is not implemented.
+**implemented and measured on real hardware**; see §8 and §9. Gate 3 hosts the desktop
+wallpaper and is **visually verified on this machine**; see §10.
 
 Every number below was produced by running the command in §3. Nothing is inferred from
 the fact that a crate compiles.
@@ -53,7 +53,7 @@ the fact that a crate compiles.
 - [x] Image analysis and cache implemented. Gate 2.
 - [x] Windows wallpaper discovery (read-only) implemented. Gate 2.
 - [x] Studio wallpaper panel with engine-rendered preview and working controls. Gate 2.
-- [ ] Windows desktop wallpaper host implemented and tested. Gate 3.
+- [x] Windows desktop wallpaper host implemented and tested. Gate 3 (§10).
 - [ ] macOS native adapters implemented and tested. Gate 7.
 - [ ] Linux desktop adapters implemented and tested. Gate 8.
 - [ ] `.ddpkg` package format implemented and validated. M3.
@@ -562,8 +562,9 @@ Through `discodesk-telemetry --reduced-motion/--motion` against the live engine:
 
 ### 9.5 Deliberately not claimed
 
-- **Windows desktop hosting.** The desktop wallpaper is not replaced. Preview frames
-  are engine output shown in the Studio, and `wallpaperHosting` is `false`.
+- **Desktop wallpaper behind the icons.** Gate 3 composites the host's frames on the
+  desktop (§10), including one owner-authorised capture with the icon grid drawn over it.
+  This machine normally hides desktop icons, and that state was restored.
 - **A depth model.** None is bundled, downloaded or referenced. Depth is the labelled
   heuristic and confidence is capped at 65.
 - **Cache speed.** A hit skips map building (~13 ms) but not the JPEG decode or the
@@ -604,8 +605,9 @@ Through `discodesk-telemetry --reduced-motion/--motion` against the live engine:
 
 ## 10. Gate 3 — Windows desktop hosting
 
-**Status: implemented, integrated, and not composited by this machine's shell.**
-Evidence: `docs/GATE3_RESULTS.md`; architecture: `docs/ADR/0015`; research:
+**Status: implemented, integrated, and visually verified on this machine.** The desktop
+renders the pipeline's frames behind the icon layer. Evidence: `docs/GATE3_RESULTS.md` and
+`docs/GATE3_ROOT_CAUSE.md`; architecture: `docs/ADR/0015`; research:
 `docs/research/WINDOWS_DESKTOP_HOSTING_RESEARCH.md`.
 
 ### 10.1 What exists
@@ -622,39 +624,38 @@ Evidence: `docs/GATE3_RESULTS.md`; architecture: `docs/ADR/0015`; research:
 
 | Observation | Result |
 |---|---|
-| Display | 3840×2160 at 200 %, one attached display |
+| Display | 3440×1440 at 150 %, one attached display, 60 Hz, RX 6700 XT (Dx12), console session |
 | Host window | created, full size, `IsWindowVisible`, parent alive, destroyed cleanly |
-| `0x052C` | returns success with `wParam` 0 and 0xD, before and after an Explorer restart |
-| Dedicated `WorkerW` layer | **does not exist** on this shell |
-| Child of `Progman` | created, not composited |
-| Top-level window below `Progman` / at `HWND_BOTTOM` | composited, **covers the icons** |
-| Shell customisation | `PecoFence` fences, `Seelen UI` dock/toolbar, `Windhawk` |
-| With that shell stopped and Explorer restarted (standard shell) | same result: no `WorkerW` |
-| With desktop icons shown (`HideIcons` 1 → 0) and Explorer restarted | icons returned; still no `WorkerW` |
-| Child of `SHELLDLL_DefView`, below the icon list | not composited |
-| A real host session | device created, 3440×1440 surface, 4124×2626 wallpaper in 2 ms, frames presenting |
+| `0x052C` | `(0xD, 1)` splits the desktop and creates the wallpaper `WorkerW`; `(0,0)` and `(0xD,0)` are accepted and ignored |
+| Wallpaper `WorkerW` | top-level, owned by `Progman`, `ex = 0x080000A0` (`NOACTIVATE|TOOLWINDOW|TRANSPARENT`), **not** `WS_EX_LAYERED` |
+| Host placement | child of that `WorkerW`, bottom of its siblings; the icon `WorkerW` is a separate top-level window above it |
+| Desktop pixels | nine points matched the host's source image exactly (delta 0) while the Windows wallpaper was a different image |
+| Frames | 0.64-0.73 ms per render+present, 30-60 fps, `occluded: 0`; standalone surface probe 177 frames / 3 s |
+| Real audio | WASAPI loopback; six bands route to their own tone; brightness tracks bass/energy; shader probe +3.74 % mean from silence to full-scale |
+| Shell customisation | `PecoFence` fences, `Seelen UI` dock/toolbar, `Windhawk` - all left running |
 
-Two engine defects were found and fixed in the process: the desktop surface's
+Four engine defects were found and fixed in the process: the desktop surface's
 `Bgra8UnormSrgb` target rejected the offscreen pipeline (each view now builds the same
-pipeline for its own format), and an uncaptured wgpu validation error aborted the entire
-engine under `panic = "abort"` (the device now records it and `check_device` surfaces it).
+pipeline for its own format), an uncaptured wgpu validation error aborted the entire engine
+under `panic = "abort"` (the device now records it and `check_device` surfaces it), the swap
+chain was never presented (wgpu 30 discards a `SurfaceTexture` dropped without
+`Queue::present`, which was the black-desktop root cause), and a selected wallpaper change
+did not rehost while hosting (the selected source is now compared on the same 5 s timer as
+the desktop digest).
 
-**Root cause (read-only audit):** Group Policy `NoActiveDesktop = 1` on this machine
-disables the desktop component model, so Explorer never creates the `WorkerW` wallpaper
-layer. `Progman` is legacy (no `NOREDIRECTIONBITMAP`, not topmost), and a top-level host
-window lands directly above it. Details, z-order dump and every placement:
-`docs/GATE3_ROOT_CAUSE.md`. The policy was not changed; that requires owner authorisation.
+**Correction to the earlier root cause:** Group Policy `NoActiveDesktop = 1` is present, but
+it does not prevent the `(0xD, 1)` split, and the "not composited" observations were
+unpresented swap chains. Details and the style-bit misread:
+`docs/GATE3_ROOT_CAUSE.md`. The policy was not changed.
 
-**Conclusion:** the criterion "the actual Windows desktop displays the animated wallpaper"
-is **NOT-VERIFIED** here and is recorded as environment-blocked. No desktop-hosting
-performance numbers exist for the same reason.
+**Conclusion:** the criterion "the actual Windows desktop displays the animated wallpaper,
+behind the icons" is **VISUALLY-VERIFIED**.
 
 ### 10.3 Deliberately not claimed
 
-- Desktop animation on this machine.
 - Multi-monitor hosting, Explorer-restart recovery and wallpaper-change reload on real
   hardware (implemented, not exercised).
-- Fullscreen/battery/sleep suspension, GPU timings and a soak test (not implemented).
+- Fullscreen/battery/sleep suspension and a soak test (not implemented).
 - Cross-process host isolation (recommended by the documented DPI reset; not done).
 
 ### 10.4 Gate 3 acceptance
@@ -662,14 +663,18 @@ performance numbers exist for the same reason.
 | Criterion | Status |
 |---|---|
 | Gates 0–2 intact | **Met** — their tests pass |
-| Host subsystem, surfaces, orchestration | **Met** — IMPLEMENTED, AUTOMATED-TESTED |
+| Host subsystem, surfaces, orchestration | **Met** — IMPLEMENTED, AUTOMATED-TESTED, HARDWARE-TESTED |
 | Studio controls and honest status | **Met** — AUTOMATED-TESTED |
-| Desktop displays the animation | **NOT-VERIFIED / BLOCKED-ENVIRONMENT** |
-| Audio drives desktop movement | **NOT-VERIFIED** (depends on the above) |
-| Desktop interaction preserved | **Met by construction** (child below the icon view, `HTTRANSPARENT`, no topmost); not visually confirmed |
+| Desktop displays the animation | **Met** — VISUALLY-VERIFIED (nine-point pixel match) |
+| Audio drives desktop movement | **Met** — measured against WASAPI loopback |
+| Desktop interaction preserved | **Met** — child below the icon view, `HTTRANSPARENT`, no topmost; icons drawn over the host in `desktop-icons-acceptance.png` |
 | Studio closes without stopping playback | **Met by architecture** (host lives in the engine); not visually confirmed |
 | Engine shutdown/restart | **Met** — stop joins the host thread; not visually confirmed |
 | Wallpaper files/configuration unchanged | **Met** — read-only APIs only; a test and the diagnostic verify hashes |
 | Reduced motion / motion off | **Met for the preview** (measured); the host uses the same budget |
-| Performance measured | **Only Gate 2 numbers**; hosting NOT-VERIFIED |
-| CI and CodeQL | **Met for the code state** — CI [46241546148](https://github.com/shambrain/DiscoDesk/actions/runs/46241546148), CodeQL [46241546158](https://github.com/shambrain/DiscoDesk/actions/runs/46241546158), all five jobs; the DirectComposition spike at `bd4b88f` |
+| Performance measured | **Met** — per-monitor `lastFrameMicros`, frame counts, 0.64-0.73 ms |
+| CI and CodeQL | **Met for the previous code state** — CI [46241546148](https://github.com/shambrain/DiscoDesk/actions/runs/46241546148), CodeQL [46241546158](https://github.com/shambrain/DiscoDesk/actions/runs/46241546158); this change's runs are in the completion report |
+
+Icon acceptance: after the owner authorised clearing `HideIcons` for one capture, the
+icon grid was photographed over the hosted image and the setting restored. The sequence and
+the Explorer-shutdown overwrite are recorded in `docs/GATE3_RESULTS.md` §6.

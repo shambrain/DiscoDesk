@@ -22,10 +22,9 @@ pub use wallpaper::{
 
 /// The desktop-host boundary.
 ///
-/// Gate 2 does not implement a host. This trait is declared so the renderer's
-/// output is expressed in terms a future host can consume, without pretending a
-/// host exists: [`HostCapabilities::wallpaper_hosting`] is `false` on every
-/// platform today and is reported that way to the UI.
+/// Gate 3 implements the host on Windows; [`HostCapabilities::wallpaper_hosting`] is
+/// `cfg!(windows)` and is reported that way to the UI. Other platforms answer `false`
+/// rather than pretending.
 pub mod host {
     use serde::Serialize;
 
@@ -47,7 +46,8 @@ pub mod host {
     #[must_use]
     pub fn capabilities() -> HostCapabilities {
         HostCapabilities {
-            wallpaper_hosting: false,
+            // Gate 3: the Windows desktop host ships; other platforms have no adapter yet.
+            wallpaper_hosting: cfg!(windows),
             per_monitor_discovery: cfg!(windows),
             os: std::env::consts::OS,
         }
@@ -59,11 +59,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn hosting_is_reported_as_unavailable_at_gate_2() {
+    fn hosting_is_claimed_exactly_on_the_platform_that_implements_it() {
         let caps = host::capabilities();
-        assert!(
-            !caps.wallpaper_hosting,
-            "Gate 2 must not claim desktop wallpaper hosting"
+        assert_eq!(
+            caps.wallpaper_hosting,
+            cfg!(windows),
+            "only the Windows adapter has a desktop host"
         );
     }
 

@@ -50,6 +50,7 @@ pub struct DesktopView {
     wallpaper_size: (u32, u32),
     maps_size: (u32, u32),
     frames_presented: u64,
+    frames_occluded: u64,
 }
 
 impl std::fmt::Debug for DesktopView {
@@ -81,6 +82,16 @@ impl DesktopView {
     #[must_use]
     pub fn frames_presented(&self) -> u64 {
         self.frames_presented
+    }
+
+    /// How many frame requests the swap chain refused because it was occluded or timed
+    /// out.
+    ///
+    /// This separates "the compositor is not letting this window present" from "the
+    /// renderer is slow", which a frame counter alone cannot.
+    #[must_use]
+    pub fn frames_occluded(&self) -> u64 {
+        self.frames_occluded
     }
 
     /// Whether a wallpaper has been uploaded.
@@ -197,6 +208,8 @@ impl DesktopRenderer {
             format,
             width,
             height,
+            // Fifo: present on the monitor's refresh. The desktop host asks for nothing
+            // faster, and a swap chain that never blocks would spin the GPU for no gain.
             present_mode: wgpu::PresentMode::Fifo,
             alpha_mode: capabilities
                 .alpha_modes
@@ -232,6 +245,7 @@ impl DesktopRenderer {
             wallpaper_size: (0, 0),
             maps_size: (0, 0),
             frames_presented: 0,
+            frames_occluded: 0,
         })
     }
 
@@ -399,9 +413,11 @@ impl DesktopRenderer {
             | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => frame,
             wgpu::CurrentSurfaceTexture::Lost | wgpu::CurrentSurfaceTexture::Outdated => {
                 view.surface.configure(self.gpu.device(), &view.config);
+                view.frames_occluded += 1;
                 return Ok(());
             }
             wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => {
+                view.frames_occluded += 1;
                 return Ok(());
             }
             wgpu::CurrentSurfaceTexture::Validation => {
@@ -455,10 +471,10 @@ impl DesktopRenderer {
             pass.draw(0..3, 0..1);
         }
         self.gpu.queue().submit(Some(encoder.finish()));
-        // wgpu 30 presents when the acquired texture is dropped, not through a
-        // `present()` call. Dropping it here (rather than at the end of the function)
-        // makes the presentation point explicit.
-        drop(frame);
+        // `Queue::present` is the wgpu 30 presentation point. Dropping a
+        // `SurfaceTexture` without calling it *discards* the frame (see its `Drop`),
+        // which is exactly how a window can report presented frames and stay black.
+        self.gpu.queue().present(frame);
         view.frames_presented += 1;
 
         self.gpu.check_gpu()

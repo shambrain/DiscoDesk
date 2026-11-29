@@ -1,12 +1,16 @@
-# Gate 3 root cause: why the desktop does not composite the host here
+# Gate 3 root cause: why the desktop stayed black, and what fixed it
 
-**Verdict:** the host implementation is not the blocker. This Windows installation has
-Group Policy **`NoActiveDesktop = 1`**, which disables the desktop component model that
-Explorer uses to create the wallpaper `WorkerW` layer that every Windows wallpaper host
-attaches to. Without that layer there is nothing to parent into and nothing for the shell
-to composite our surface through.
+**Verdict (corrected 2026-11-29, later on the same day):** the host placement was fine. The
+desktop was black because **the swap chain was never presented**. wgpu 30 discards a
+`SurfaceTexture` when it is dropped unless `Queue::present` is called, so the engine
+reported hundreds of "presented" frames while the window kept showing its GDI background.
+A second, smaller error was a misread style bit: the wallpaper `WorkerW` was believed to be
+`WS_EX_LAYERED` when it is not, which made an earlier pass place the host in the wrong
+window and record the wrong conclusion.
 
-This setting has **not** been changed. It requires owner authorisation (Phase 5).
+Both are fixed and verified against real desktop pixels and real system audio. The earlier
+sections of this file are kept because they document the measurements that led here; where
+they are wrong, they say so inline.
 
 ---
 
@@ -14,161 +18,182 @@ This setting has **not** been changed. It requires owner authorisation (Phase 5)
 
 | Item | Value |
 |---|---|
-| OS | Microsoft Windows 10 Pro, version 10.0.19045, build **19045.7846** (22H2) |
+| OS | Microsoft Windows 10 Pro, version 10.0.19045, build **19045.7846** (22H2), console session |
 | Explorer | **10.0.19041.6159** |
-| DWM | `dwm.exe` running |
-| Display | \\.\DISPLAY1, 3440×1440, 150 % scaling (physical coords in a per-monitor-aware process) |
-| GPUs | AMD Radeon RX 6700 XT (driver 32.0.21045.29003), AMD Radeon(TM) Graphics, Virtual Display Driver 11.30.4.434 |
-| Wallpaper | `…/MillionDollarBills/wallhaven-lywpjl.jpg`, 7,061,949 bytes, sha256 `132191b1…f1cd6`, unchanged |
+| Display | 3440x1440 at 150 % scaling (physical pixels in a per-monitor-aware process), 60 Hz |
+| GPU | AMD Radeon RX 6700 XT, driver 32.0.21045.29003, Dx12 backend |
+| Shell extras | Seelen UI, PecoFence + watchdog, Windhawk (all left running) |
+| Desktop wallpaper at test time | `wallhaven-lywpjl.jpg`, 4124x2626, sha256 `132191b1...f1cd6` (slideshow with one image) |
 
-## 2. Desktop hierarchy as measured
+## 2. Direct3D/DXGI present: the actual blocker
 
-`Progman` (hwnd 655862 process-local at the time):
-
-- `style = 0x96000000` → `WS_POPUP | WS_VISIBLE | WS_CLIPCHILDREN | WS_CLIPSIBLINGS`
-- `exstyle = 0x00000080` → `WS_EX_TOOLWINDOW`
-- **not topmost**, **no `WS_EX_NOREDIRECTIONBITMAP`** → this is the legacy, not raised-desktop, layout
-- children: `SHELLDLL_DefView` (visible, full screen) → `SysListView32` → `SysHeader32`
-- **no `WorkerW` child**, and no full-screen top-level `WorkerW` exists
-
-Top-level `WorkerW` windows that do exist are 129×36 or 0×0 placeholders owned by Explorer
-and by unrelated applications (Chromium uses the class for message windows).
-
-## 3. Group Policy — the finding
-
-Read-only queries:
+Before the fix, with the host window created, alive and full size:
 
 ```text
-HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\ActiveDesktop
-    NoAddingComponents = 1
-    NoComponents       = 1
-HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Explorer
-    NoActiveDesktop         = 1
-    NoActiveDesktopChanges  = 1
-    ForceActiveDesktopOn    = 0
+frames: 4 after 3 s, 63 after ~30 s            (~1 frame per second)
+lastFrameMicros: 1 007 455                     (a fixed ~1 s inside render+present)
+occluded: 0                                    (the swap chain was not being refused)
+desktop: black                                  (the window's GDI background, not a frame)
 ```
 
-`NoActiveDesktop = 1` disables the Active Desktop component model on the machine. That is
-the component model the shell uses to build the separate desktop/wallpaper window stack.
-With it disabled, `0x052C` is accepted (`SendMessageTimeout` returns success) but no
-wallpaper layer is created, which is exactly what was measured.
+`occluded: 0` ruled out DXGI's occlusion path. A standalone probe that presented the same
+`DesktopRenderer` to a plain top-level window reproduced the 1 s per frame exactly, which
+ruled out the desktop parent and the shader. Reading the wgpu 30 source settled it:
 
-## 3b. The parameter pair DID matter (measured after the policy test)
+```rust
+// wgpu-30.0.2/src/api/surface_texture.rs
+impl Drop for SurfaceTexture {
+    fn drop(&mut self) {
+        if !self.presented {
+            self.detail.texture_discard();   // <- the frame is thrown away
+        }
+    }
+}
+```
+
+`DesktopView::render` dropped the acquired texture instead of calling
+`Queue::present`. The frame counter incremented, nothing reached the screen, and the swap
+chain's buffer accounting throttled the next acquire to roughly once a second.
+
+The fix is one line, plus the comment that had the wrong claim in it:
+
+```rust
+self.gpu.queue().submit(Some(encoder.finish()));
+// `Queue::present` is the wgpu 30 presentation point. Dropping a `SurfaceTexture`
+// without calling it discards the frame.
+self.gpu.queue().present(frame);
+```
+
+After the fix, the same standalone probe presents **177 frames in 3 s** (15.4 ms average,
+vsync-locked 60 Hz), and the desktop host reports **0.64-0.73 ms** per render+present at
+30-60 fps with `occluded: 0`.
+
+## 3. The style-bit misread (`WS_EX_LAYERED`)
+
+`WS_EX_LAYERED` is `0x00080000`. The wallpaper `WorkerW` on this machine has
+`ex = 0x080000A0`, which is `WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT` —
+**not** layered. An earlier pass read `0x08000000` as "layered", concluded that a layered
+parent could not composite children, and moved the host to `Progman` at `HWND_TOP` while
+recording that placement as the fix. The magenta probe still worked, but for the ordinary
+reason: the host was already in the classic position.
+
+The corrected hierarchy, measured with `desktop_tree` (z-order index 0 = topmost):
+
+```text
+idx 716  WorkerW   top-level, visible, full screen, CONTAINS SHELLDLL_DefView   <- icons
+idx 717  WorkerW   top-level, visible, full screen, WS_EX_NOACTIVATE|TOOLWINDOW|TRANSPARENT
+                   owner = Progman                                             <- wallpaper
+idx 718  Progman   top-level, visible, full screen
+```
+
+so the icon layer is a separate top-level window *above* the wallpaper layer, and a child
+of the wallpaper layer is behind the icons by construction. The host is a child of
+`WorkerW` 717 at `HWND_BOTTOM` of its siblings; `desktop_tree` shows it as
+`DiscoDeskWallpaperHost ... parent=12588998 vis=true`.
+
+## 4. The `0x052C` split (unchanged by the correction)
 
 On this build, `0x052C` with **`wParam = 0xD, lParam = 1`** restructures the desktop:
 
 ```text
-WorkerW  (top level, visible, full screen)
-  SHELLDLL_DefView
-WorkerW  (child of Progman, visible, full screen)
+WorkerW  (top level, visible, full screen)  <- gains SHELLDLL_DefView
+WorkerW  (top level, visible, full screen, owned by Progman)  <- wallpaper layer
 Progman
 ```
 
-`(0, 0)` and `(0xD, 0)` were accepted by the message pump (return value 1, result 0) and
-produced **no** change; `(0xD, 1)` produced the split within one message. Waiting five
-seconds after the other pairs did not change anything, so this is a parameter difference,
-not a timing artefact.
+`(0, 0)` and `(0xD, 0)` are accepted and produce no change; `(0xD, 1)` produces the split
+within one message. That is why `desktop_window()` tries `(0xD, 1)` first. The `NoActiveDesktop = 1`
+policy on this machine does not prevent this split.
 
-The host discovery now tries `(0xD, 1)` first and understands both resulting layouts.
+## 5. Desktop pixels, not internal state
 
-What still does not work after the split: a host window parented at the bottom of either
-WorkerW is still not visible (a few pixels at the screen edge show). The desktop wallpaper
-is composed above GDI child windows in this layout, so placing a child window inside the
-desktop surface cannot show through. That is a composition behaviour, not a placement bug.
+`visible` in the engine status stays a claim gate: it is `false` with
+`compositing: "not-verified"`, because internal counters cannot prove what the compositor
+shows. The proof is a screenshot compared against the source image.
 
-## 3c. SOLVED: where the host must sit (measured 2026-11-29)
+Measured 2026-11-29, Windows wallpaper `wallhaven-lywpjl.jpg` (geese), host asked to render
+`wallhaven-ogwd9l.png` (a different image), motion off, intensity 1:
 
-A complete hierarchy dump after the split shows why every earlier placement failed, and
-one placement that works:
-
-```text
-idx 746  WorkerW  top-level, visible, full screen, CONTAINS SHELLDLL_DefView   <- icons
-idx 747  WorkerW  child of Progman, visible, full screen, WS_EX_LAYERED        <- wallpaper
-idx 748  Progman
-```
-
-The wallpaper is a **layered child of Progman**, and the icons live in a *separate
-top-level* `WorkerW`. Placing the host at the **bottom** of Progman's children put it
-behind the layered wallpaper (hence the sliver). Placing it at the **top** of Progman's
-children puts it between the wallpaper and the icons.
-
-Verified with the magenta probe: the host's pixels now cover the whole desktop and appear
-**behind normal application windows** (`probe-above-wallpaper.png`), which is the wallpaper
-layer. `desktop_window()` now returns the placement, and `HostWindow::create` uses
-`HWND_TOP` only when the wallpaper layer is layered and `SHELLDLL_DefView` is not a child
-of the same parent.
-
-## 4. Every placement attempted, and its measured result
-
-| # | Placement | Result | Evidence |
+| Screen point | Source pixel | Desktop pixel | Delta |
 |---|---|---|---|
-| 1 | `SendMessageTimeout(Progman, 0x052C, 0, 0)` then WorkerW sibling | no full-screen WorkerW appears | `desktop_tree --spawn` |
-| 2 | `0x052C` with `wParam = 0xD` | same | `desktop_tree --spawn` |
-| 3 | Child of `Progman`, bottom of siblings | window exists, `IsWindowVisible`, full size, **no pixels composited** | `host_probe`, screenshot |
-| 4 | Child of `Progman`, top of siblings | same | `host_probe --top` |
-| 5 | Child of `SHELLDLL_DefView`, below the icon list | same | `host_probe` (DefView fallback) |
-| 6 | Top-level window inserted after `Progman` | composited, but sits **directly above** Progman, covering the desktop layer | z-order: our window index 715, Progman 716 |
-| 7 | Top-level window at `HWND_BOTTOM` | same position above Progman | z-order dump |
+| (60, 1370) | 189,126,98 | 189,126,98 | 0 |
+| (700, 1400) | 197,148,83 | 197,148,83 | 0 |
+| (1500, 1370) | 120,68,105 | 120,68,105 | 0 |
+| (2300, 1400) | 133,76,107 | 133,76,107 | 0 |
+| (3100, 1370) | 79,46,89 | 79,46,89 | 0 |
+| (200, 20) | 61,42,80 | 61,42,80 | 0 |
+| (900, 20) | 58,39,75 | 58,39,75 | 0 |
+| (2700, 20) | 62,43,81 | 62,43,81 | 0 |
+| (3300, 20) | 60,41,78 | 60,41,78 | 0 |
 
-## 5. Why no top-level placement can work here
+Worst channel delta **0** at nine points across the desktop, on an image that is *not* the
+Windows wallpaper. The desktop is showing the host's render.
 
-Measured z-order (0 = topmost):
+With motion on and intensity 1.0, the same comparison shows the shader's work: deltas of
+2-12 per point, all in the `+` direction at the moment of capture, matching the live
+audio lift.
 
-```text
- 26  Shell_TrayWnd
- …
-715  DiscoDeskTopLevelProbe
-716  Progman
-```
+## 6. Real system audio
 
-`Progman` is the bottom-most window in the normal band. Our window is placed immediately
-above it, and Progman owns `SHELLDLL_DefView` and the icon list as children. A top-level
-window therefore cannot be *between* the wallpaper and the icons: it is above both the
-wallpaper and the icons, or (if placed behind Progman) invisible behind them. A child of
-`Progman`/`DefView` is painted over by their background (`PaintDesktop`), which is why it
-never appeared.
+Capture: WASAPI loopback on the default output (`OUT 1-2 (BEHRINGER UMC 202HD 192k)`),
+44.1 kHz stereo, `streaming`, no dropped samples or restarts.
 
-The standard technique needs the shell to create a `WorkerW` **below** `Progman` whose
-content shows through a transparent `DefView`. With `NoActiveDesktop = 1` that window is
-never created, so there is nothing to attach to.
+Band routing, measured by playing one tone at a time and reading the six band envelopes:
 
-## 6. What this means for acceptance
+| Tone | band 0 | band 1 | band 2 | band 3 | band 4 | band 5 |
+|---|---|---|---|---|---|---|
+| 40 Hz | **0.851** | 0.761 | 0.619 | 0.554 | 0.500 | 0.464 |
+| 100 Hz | 0.570 | **0.871** | 0.680 | 0.585 | 0.575 | 0.499 |
+| 250 Hz | 0.559 | 0.686 | **0.877** | 0.600 | 0.543 | 0.544 |
+| 1 kHz | 0.564 | 0.699 | 0.660 | **0.860** | 0.546 | 0.545 |
+| 4 kHz | 0.551 | 0.684 | 0.643 | 0.578 | **0.858** | 0.530 |
+| 8 kHz | 0.499 | 0.608 | 0.568 | 0.492 | 0.440 | **0.862** |
 
-- The host subsystem, surface rendering, engine orchestration, IPC and Studio controls are
-  implemented and run (device, 3440×1440 surface, 2 ms upload, frames presenting).
-- **Desktop compositing is not achieved on this host**, and the audio-reactive desktop
-  test consequently cannot be run here.
-- The status correctly reports `dedicatedLayer: false`, `visible: false`.
+The shader path was measured separately (`cargo run -p dd-renderer --example audio_response_probe`):
+a silent response and a full-scale response differ by **+3.74 % mean brightness** and by up
+to 231 of 255 on individual channels (the parallax displacement). That ceiling is by
+design: the uniform lift is clamped to 8 % linear.
 
-## 7. The one experiment that would settle it
+On the desktop, with the real loopback feed and live music:
 
-Set `NoActiveDesktop = 0` (and optionally remove `NoComponents`/`NoAddingComponents`),
-apply policy, restart Explorer, and repeat `desktop_tree --spawn`. If a full-screen
-`WorkerW` appears, the host should composite immediately with no code change, and the full
-audio-reactive test matrix can then run.
+| Measurement | Result |
+|---|---|
+| Desktop strip brightness vs smoothed energy, 24 samples, live music | correlation **0.454** |
+| Same vs bass | correlation **0.507** |
+| Deskop strip brightness, 100 Hz tone over the music: quiet vs tone | **+0.37** mean levels, correlation **0.689** |
 
-This changes a Group Policy value on the machine and requires **explicit owner
-authorisation**. The exact restore action would be recorded before the change
-(`NoActiveDesktop = 1`), and the change is reversible by setting the value back and
-restarting Explorer.
+The response is deliberately small (a few levels out of 255); the product's brief is a
+restrained scene, not a visualiser. The engine now reports the exact smoothed values the
+shader received per monitor (`audioBass`, `audioEnergy`, `audioOnset`), so this is
+inspectable rather than asserted.
 
-## 7b. DirectComposition spike
+## 7. Every placement attempted, and its corrected result
 
-`IDCompositionDevice::CreateTargetForHwnd` on the shell's desktop window fails with
-`E_ACCESSDENIED` (0x80070005): a composition target is bound to a window through its owning
-process, so another process cannot draw into Explorer's desktop. Measured with
-`cargo run -p dd-platform --example dcomp_probe`; details in
-`docs/research/DCOMP_HOSTING_SPIKE.md`. This closes the DirectComposition route.
+| # | Placement | Result |
+|---|---|---|
+| 1 | `SendMessageTimeout(Progman, 0x052C, 0, 0)` | accepted, no split |
+| 2 | `0x052C` with `wParam = 0xD` | accepted, no split |
+| 3 | Child of `Progman`, bottom of siblings | window exists; **black because nothing was presented** (now fixed) |
+| 4 | Child of `Progman`, top of siblings | same; the earlier "sliver" was an unpresented window |
+| 5 | Child of `SHELLDLL_DefView` | same |
+| 6 | Top-level window inserted after `Progman` | composited, but above the icons; rejected |
+| 7 | **Child of the full-screen `WorkerW` owned by `Progman`** | **composited, behind the icon layer - the placement in use** |
 
-## 8. Read-only alternatives investigated
+## 8. Icons over the wallpaper (verified)
 
-- Raised-desktop topology (`WS_EX_NOREDIRECTIONBITMAP` Progman): not present on this host.
-- `Progman` child `WorkerW`: absent.
-- Top-level placement: measured impossible (§5).
-- `DirectComposition` desktop layer: no documented API for third-party desktop wallpaper
-  composition.
-- `IDesktopWallpaper::SetWallpaper` at frame rate: rejected by the directive and by design;
-  it rewrites the user's configuration and cannot animate.
+With the owner's authorisation, `HideIcons` was cleared for one capture and restored:
 
-Nothing else in the supported architecture can composite a surface behind the icons on a
-shell that does not build the wallpaper layer.
+- **Writing it before closing Explorer does not work.** Explorer persists its own view
+  state during shutdown and overwrites `HideIcons` within a second. The sequence that works
+  is: stop Explorer, wait, write `HideIcons = 0`, start Explorer.
+- The capture shows the full icon grid over the hosted image (`desktop-icons-acceptance.png`),
+  while the Windows wallpaper is a different image, so the icons are above the host and the
+  host is above the shell wallpaper.
+- The restore uses `WM_COMMAND 0x7402` to `SHELLDLL_DefView`, the same toggle as the
+  desktop context menu; `desktop_tree` then reports `SysListView32 vis=false` and
+  `HideIcons = 1`.
+
+## 9. What still needs hardware
+
+- Multi-monitor hosting, Explorer-restart recovery, device-loss recovery and a long soak are
+  implemented but **NOT-VERIFIED** (one attached display).
