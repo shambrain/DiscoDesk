@@ -129,8 +129,20 @@ describe('describeAnalysis', () => {
     expect(view.scene.kind).toBe('model');
     expect(view.scene.modelId).toBe('slimsam-77-uniform');
     expect(view.scene.objects).toHaveLength(1);
-    expect(view.scene.objects[0].bbox).toEqual([2, 1, 6, 3]);
-    expect(view.scene.objects[0].meanDepth).toBe(200);
+    const object = view.scene.objects[0];
+    expect(object?.bbox).toEqual([2, 1, 6, 3]);
+    expect(object?.meanDepth).toBe(200);
+  });
+
+  it('accepts only a real PNG preview and ignores anything else', () => {
+    const png = 'data:image/png;base64,' + 'A'.repeat(64);
+    const good = describeAnalysis({ state: 'ready', analysis: { scene: {}, scenePreview: png } });
+    expect(good.scene.preview).toBe(png);
+    const bad = describeAnalysis({
+      state: 'ready',
+      analysis: { scene: {}, scenePreview: 'https://example.com/x.png' },
+    });
+    expect(bad.scene.preview).toBeUndefined();
   });
 
   it('carries analysis warnings so a model fallback is visible', () => {

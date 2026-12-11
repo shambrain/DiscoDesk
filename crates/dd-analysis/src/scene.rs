@@ -223,6 +223,75 @@ pub fn build_scene(
     )
 }
 
+/// Encodes the label plane as an RGBA PNG for the Studio.
+///
+/// Background is the brand near-black; each object id gets one of six brand tints, cycling.
+/// This is a preview of the cached label plane, not a rendered wallpaper frame.
+///
+/// # Errors
+///
+/// Returns [`AnalysisError::CacheUnavailable`] when the plane size and data disagree or PNG
+/// encoding fails.
+pub fn labels_png(labels: &MapPlane) -> Result<Vec<u8>, AnalysisError> {
+    let expected = (labels.width as usize) * (labels.height as usize);
+    if labels.data.len() != expected || expected == 0 {
+        return Err(AnalysisError::CacheUnavailable(
+            "the label plane does not match its dimensions".to_owned(),
+        ));
+    }
+    let mut rgba = Vec::with_capacity(expected * 4);
+    for id in &labels.data {
+        let [r, g, b] = if *id == 0 {
+            [8_u8, 8_u8, 12_u8]
+        } else {
+            const TINTS: [[u8; 3]; 6] = [
+                [8, 216, 232],
+                [168, 82, 215],
+                [242, 80, 122],
+                [254, 132, 57],
+                [61, 220, 151],
+                [244, 244, 247],
+            ];
+            TINTS[usize::from(*id - 1) % TINTS.len()]
+        };
+        rgba.extend_from_slice(&[r, g, b, 255]);
+    }
+    let image = image::RgbaImage::from_raw(labels.width, labels.height, rgba).ok_or_else(|| {
+        AnalysisError::CacheUnavailable("the label image is inconsistent".to_owned())
+    })?;
+    let mut out = Vec::new();
+    image
+        .write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)
+        .map_err(|err| AnalysisError::CacheUnavailable(format!("the label PNG: {err}")))?;
+    Ok(out)
+}
+
+/// Standard base64 with padding, for embedding the preview in JSON.
+#[must_use]
+pub fn base64_encode(bytes: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = u32::from(chunk[0]);
+        let b1 = u32::from(chunk.get(1).copied().unwrap_or(0));
+        let b2 = u32::from(chunk.get(2).copied().unwrap_or(0));
+        let value = (b0 << 16) | (b1 << 8) | b2;
+        out.push(char::from(ALPHABET[((value >> 18) & 63) as usize]));
+        out.push(char::from(ALPHABET[((value >> 12) & 63) as usize]));
+        out.push(if chunk.len() > 1 {
+            char::from(ALPHABET[((value >> 6) & 63) as usize])
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            char::from(ALPHABET[(value & 63) as usize])
+        } else {
+            '='
+        });
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -336,5 +405,35 @@ mod tests {
         let labels = SceneMeta::empty_labels(6, 2);
         assert_eq!(labels.data.len(), 12);
         assert!(labels.data.iter().all(|value| *value == 0));
+    }
+
+    #[test]
+    fn base64_matches_known_vectors() {
+        assert_eq!(base64_encode(b""), "");
+        assert_eq!(base64_encode(b"f"), "Zg==");
+        assert_eq!(base64_encode(b"fo"), "Zm8=");
+        assert_eq!(base64_encode(b"foo"), "Zm9v");
+        assert_eq!(base64_encode(b"foobar"), "Zm9vYmFy");
+    }
+
+    #[test]
+    fn the_label_preview_is_a_png_of_the_map_size() {
+        let labels = MapPlane {
+            width: 4,
+            height: 2,
+            data: vec![0, 1, 2, 0, 1, 1, 2, 2],
+        };
+        let png = labels_png(&labels).expect("png");
+        assert_eq!(&png[..8], &[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]);
+    }
+
+    #[test]
+    fn an_inconsistent_plane_is_refused_instead_of_encoded() {
+        let labels = MapPlane {
+            width: 4,
+            height: 4,
+            data: vec![0; 3],
+        };
+        assert!(labels_png(&labels).is_err());
     }
 }

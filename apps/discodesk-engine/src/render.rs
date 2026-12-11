@@ -828,6 +828,15 @@ impl RenderService {
             .map_err(|_| "the render state lock was poisoned".to_owned())?;
 
         let analysis = inner.analysis.as_ref().map(|result| {
+            // The Studio shows the cached label plane directly; it is a preview of the
+            // masks, not a rendered wallpaper frame.
+            let preview = if result.meta.scene.objects.is_empty() {
+                None
+            } else {
+                dd_analysis::labels_png(&result.labels).ok().map(|png| {
+                    format!("data:image/png;base64,{}", dd_analysis::base64_encode(&png))
+                })
+            };
             serde_json::json!({
                 "source": {
                     "sha256": result.meta.source.sha256.clone(),
@@ -847,6 +856,7 @@ impl RenderService {
                 "contrast": result.meta.contrast,
                 "warnings": result.meta.warnings.clone(),
                 "scene": result.meta.scene.clone(),
+                "scenePreview": preview,
                 "protectedFraction": result.meta.protected_fraction,
                 "particleSafeFraction": result.meta.particle_safe_fraction,
                 "mapsWidth": result.meta.maps_width,

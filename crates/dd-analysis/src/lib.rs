@@ -50,5 +50,5 @@ pub use pipeline::{
 };
 pub use scene::{
     MAX_SCENE_OBJECTS, ObjectMask, ObjectSegmenter, SCENE_VERSION, SceneMeta, SceneObject,
-    SceneSource, build_scene,
+    SceneSource, base64_encode, build_scene, labels_png,
 };

@@ -171,6 +171,9 @@ The pipeline turns proposals into a versioned scene, not just a mask list:
 - Proposals are painted in order (highest confidence first); contested pixels belong to the
   first proposal. `meanDepth` and `protected` are sampled from the depth and protection planes,
   which is what the motion layer will use to bound movement.
+- The engine also sends a PNG of the label plane (`scenePreview`, a base64 data URL, ~10 KB at
+  320x204) and the Studio renders it above the object list. Measured: 9,946 base64 bytes for
+  7 objects on the reference wallpaper.
 
 Measured integration (engine, both models installed, DirectML): sessions opened in 429 ms
 (depth) and 732 ms (segmenter); the first analysis of the reference wallpaper produced

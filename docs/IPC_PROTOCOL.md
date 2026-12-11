@@ -334,6 +334,7 @@ feature frames to its own renderer in-process.
           "meanDepth": 150, "protected": false, "source": "model" }
       ]
     },
+    "scenePreview": "data:image/png;base64,iVBORw0...",  // label plane preview, or null
     "palette": ["#282828", "#d83888"],
     "luminanceMean": 0.329, "contrast": 0.141,
     "protectedFraction": 0.205, "particleSafeFraction": 0.444,

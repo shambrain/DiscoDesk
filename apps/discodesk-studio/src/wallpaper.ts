@@ -71,6 +71,8 @@ export interface SceneView {
   kind: 'model' | 'user' | 'none';
   modelId?: string;
   objects: SceneObjectView[];
+  /** A data-URL PNG of the cached label plane, when the engine sent one. */
+  preview?: string;
 }
 
 export interface AnalysisView {
@@ -332,7 +334,7 @@ export function describeAnalysis(raw: unknown): AnalysisView {
     warnings: Array.isArray(analysis.warnings)
       ? analysis.warnings.filter((entry): entry is string => typeof entry === 'string')
       : [],
-    scene: readScene(analysis.scene),
+    scene: withPreview(readScene(analysis.scene), analysis.scenePreview),
   };
 }
 
@@ -388,6 +390,15 @@ export function readScene(raw: unknown): SceneView {
     modelId: typeof raw.modelId === 'string' && raw.modelId.length > 0 ? raw.modelId : undefined,
     objects,
   };
+}
+
+const PNG_PREFIX = 'data:image/png;base64,';
+
+/** Attaches the engine's label-plane preview only when it really is a PNG data URL. */
+function withPreview(scene: SceneView, raw: unknown): SceneView {
+  return typeof raw === 'string' && raw.startsWith(PNG_PREFIX) && raw.length > PNG_PREFIX.length + 32
+    ? { ...scene, preview: raw }
+    : scene;
 }
 
 export function describeRender(raw: unknown): RenderView {
