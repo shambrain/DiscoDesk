@@ -17,6 +17,10 @@ Use this map to navigate without loading the entire architecture and research co
 - docs/GATE3_PLAN.md and docs/GATE3_RESULTS.md - Gate 3 scope and the honest outcome.
 - docs/GATE3_ROOT_CAUSE.md - the swap-chain present and style-bit defects behind the black desktop, and the measured fix.
 - docs/AUDIO_VISUALIZER_SPEC.md - Phase 4 visualizer renderer, styles, settings, IPC and limits.
+- docs/amendments/2026-12-11_AI_WALLPAPER_INTELLIGENCE.md - binding Gate AI amendment: analyse once, animate at frame rate, pinned assets, licence before code.
+- docs/research/AI_WALLPAPER_MODEL_EVALUATION.md - model candidates, verified licences, pinned revisions and what is not yet measured.
+- docs/AI_MODEL_REGISTRY.md - model manifest schema, on-disk layout, acquisition guarantees and Gate AI-1 evidence.
+- docs/AI_MODEL_LICENSING.md - code-vs-weight licences, attribution, rejected models (FastSAM AGPL, MobileSAM unpinned) and the review procedure.
 - docs/research/DCOMP_HOSTING_SPIKE.md - DirectComposition verdict: E_ACCESSDENIED on the shell window.
 - docs/PLATFORM_SUPPORT.md - measured host baseline and per-platform capability status.
 - docs/BRAND.md - app icon source, palette tokens, theme rules and visualizer colours.
@@ -34,6 +38,7 @@ Use this map to navigate without loading the entire architecture and research co
 | `crates/dd-analysis` | Guarded decode, deterministic visual maps, versioned analysis cache | Implemented, tested |
 | `crates/dd-renderer` | Offscreen wgpu renderer, WGSL shaders, motion budget, audio mapping, sixteen visualizer styles, dock chrome + composite | Implemented, tested |
 | `crates/dd-dock` | Dock settings, pure layout, atomic versioned persistence | Implemented, tested |
+| `crates/dd-models` | Pinned model manifest, SHA-256 verification, resumable atomic acquisition | Implemented, tested; not yet wired |
 | `apps/discodesk-engine` | Background engine binary: IPC server, audio ownership, wallpaper pipeline, renderer | Implemented, tested |
 | `apps/discodesk-telemetry` | Telemetry CLI over IPC | Implemented, tested |
 | `apps/discodesk-studio/src-tauri` | Tauri v2 shell, `EngineClient`, fifteen IPC commands, `--probe` mode | Implemented, tested |

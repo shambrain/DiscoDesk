@@ -1,0 +1,25 @@
+[package]
+name = "dd-models"
+description = "DiscoDesk model registry: pinned manifests, SHA-256 verification, resumable atomic acquisition."
+publish = false
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+default = ["http"]
+# The HTTP transport is a feature so tests and headless tools can stay offline.
+http = ["dep:ureq"]
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+thiserror = { workspace = true }
+ureq = { version = "3.6.0", optional = true }

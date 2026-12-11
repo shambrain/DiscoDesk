@@ -8,6 +8,7 @@ members = [
     "crates/dd-analysis",
     "crates/dd-core",
     "crates/dd-dock",
+    "crates/dd-models",
     "crates/dd-platform",
     "crates/dd-diagnostics",
     "crates/dd-dsp",

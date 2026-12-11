@@ -766,3 +766,49 @@ are not implemented.** Specification: `docs/DISCODOCK_SPEC.md`.
 - **Offsets, scale and `autoHide` UI.** Validated and persisted, no controls.
 - **Occlusion recovery footage.** `occluded` stayed 0 in every run, so a real occluding
   window has not exercised that path.
+
+---
+
+## 13. Gate AI - model intelligence
+
+**Status: Gate AI-1's registry and acquisition are implemented and measured; inference,
+scene integration, Studio surfaces and desktop validation have not started.** Binding scope:
+`docs/amendments/2026-12-11_AI_WALLPAPER_INTELLIGENCE.md`.
+
+### 13.1 What exists
+
+| Path | Contents | Evidence |
+|---|---|---|
+| `docs/amendments/2026-12-11_AI_WALLPAPER_INTELLIGENCE.md` | Binding Gate AI rules and phase order | cross-referenced from `PROJECT_MAP.md` |
+| `docs/research/AI_WALLPAPER_MODEL_EVALUATION.md` | Candidate models with verified code/weight licences, pinned revisions, sizes and digests | every licence read from GitHub/HF APIs on 2026-12-11 |
+| `crates/dd-models/manifest.json` | Depth Anything V2 Small (4 variants) and SlimSAM-77 (3 variants), each file pinned to a 40-hex revision and a SHA-256 | validated by `cargo test -p dd-models` |
+| `crates/dd-models` | Manifest validation, store layout, hashing, `Fetcher` trait, resumable/atomic installer, `FileFetcher`, `HttpFetcher` | 21 unit tests + 2 network tests |
+| `crates/dd-models/examples/install.rs` | Download/verify diagnostic with progress | used for the measurements below |
+
+### 13.2 Measured on this machine
+
+- Real pinned download: Depth Anything V2 Small FP32, 99,060,839 bytes, SHA-256
+  `afb6a5c2...1df10c` verified, **32.15 s at 2.94 MiB/s**.
+- Real resume: a 41,943,040-byte `.part` completed and verified in **193.44 s** (the link was
+  slow at that moment; the tool reports transferred bytes rather than implying a constant rate).
+- HTTPS range request: offset 10 returns exactly the tail (28 bytes) of the pinned
+  `config.json`, proving `206` handling.
+- Refusals covered by tests: unpinned URL, non-redistributable weights, bad digest, unsafe file
+  name, missing default variant, duplicate model, unknown variant, a wrong digest leaving no
+  file, cancel calling no transport, an oversized partial being discarded.
+
+### 13.3 Not done
+
+- No engine or Studio wiring: no download UI, no first-run acquisition, no progress display,
+  no remove/update/rollback flow.
+- No ONNX Runtime dependency or provider detection; no inference of any kind.
+- No scene representation, masks, lighting, motion mapping or desktop validation.
+- `dd-analysis`'s `DepthEstimator` seam is still decorative: `build_maps` hardcodes the
+  heuristic and overall confidence is capped at 65.
+
+### 13.4 Exact next task
+
+Wire a real depth plane into `dd-analysis` (make `build_maps` consume the injected estimator,
+allow a model confidence above 65, add a deterministic test with a fake estimator and bump
+`PIPELINE_VERSION`), then integrate ONNX Runtime behind `dd-models` and record provider,
+latency and memory for Depth Anything V2 Small on DirectML and CPU.

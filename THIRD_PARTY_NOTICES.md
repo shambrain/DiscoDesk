@@ -1,6 +1,6 @@
-# Third-party notices
+﻿# Third-party notices
 
-**Generated:** 2026-11-28  
+**Generated:** 2026-12-11  
 **Tool:** `cargo-deny 0.22.1`  
 **Scope:** `x86_64-pc-windows-msvc` (the only shipped target; see `deny.toml`).
 **Source of truth:** `Cargo.lock` (committed) and `deny.toml`.
@@ -21,12 +21,11 @@ including AGPL/GPL/LGPL, CDDL, EPL, OSL, SSPL and every CC-BY-NC variant.
 `cargo deny check all` enforces this in CI.
 
 ## Rust crates by licence
-
 ### 0BSD (1)
 
 - `adler2@2.0.1`
 
-### Apache-2.0 (196)
+### Apache-2.0 (207)
 
 - `adler2@2.0.1`
 - `allocator-api2@0.2.22`
@@ -34,24 +33,27 @@ including AGPL/GPL/LGPL, CDDL, EPL, OSL, SSPL and every CC-BY-NC variant.
 - `anyhow@1.0.105`
 - `arrayvec@0.7.9`
 - `autocfg@1.5.1`
+- `aws-lc-rs@1.19.0`
+- `aws-lc-sys@0.47.0`
 - `base64@0.23.1`
-- `bitflags@2.13.2`
 - `bit-set@0.10.0`
 - `bit-set@0.8.0`
 - `bit-vec@0.8.0`
 - `bit-vec@0.9.1`
+- `bitflags@2.13.2`
 - `block-buffer@0.12.1`
 - `bytemuck@1.25.2`
 - `bytemuck_derive@1.12.1`
 - `camino@1.2.6`
-- `cargo_toml@1.0.1`
 - `cargo-platform@0.1.9`
+- `cargo_toml@1.0.1`
 - `cc@1.12.0`
 - `cfg-if@1.0.5`
 - `clap@4.6.10`
 - `clap_builder@4.6.10`
 - `clap_derive@4.6.9`
 - `clap_lex@1.1.2`
+- `cmake@0.1.58`
 - `codespan-reporting@0.13.1`
 - `const-oid@0.10.3`
 - `cookie@0.18.3`
@@ -90,6 +92,7 @@ including AGPL/GPL/LGPL, CDDL, EPL, OSL, SSPL and every CC-BY-NC variant.
 - `heck@0.5.0`
 - `html5ever@0.39.0`
 - `http@1.5.0`
+- `httparse@1.10.1`
 - `hybrid-array@0.4.15`
 - `ident_case@1.0.1`
 - `idna@1.1.0`
@@ -99,6 +102,7 @@ including AGPL/GPL/LGPL, CDDL, EPL, OSL, SSPL and every CC-BY-NC variant.
 - `indexmap@1.9.3`
 - `indexmap@2.14.2`
 - `itoa@1.0.19`
+- `jobserver@0.1.35`
 - `json-patch@4.2.0`
 - `jsonptr@0.7.1`
 - `keyboard-types@0.8.3`
@@ -121,7 +125,7 @@ including AGPL/GPL/LGPL, CDDL, EPL, OSL, SSPL and every CC-BY-NC variant.
 - `parking_lot@0.12.5`
 - `parking_lot_core@0.9.12`
 - `percent-encoding@2.3.2`
-- `pin-project-lite@0.2.18`
+- `pin-project-lite@0.2.19`
 - `png@0.18.1`
 - `pollster@1.0.3`
 - `powerfmt@0.2.1`
@@ -137,25 +141,27 @@ including AGPL/GPL/LGPL, CDDL, EPL, OSL, SSPL and every CC-BY-NC variant.
 - `regex-automata@0.4.19`
 - `regex-syntax@0.8.12`
 - `renderdoc-sys@1.1.0`
-- `rustc_version@0.4.1`
 - `rustc-hash@1.1.0`
 - `rustc-hash@2.1.3`
+- `rustc_version@0.4.1`
+- `rustls@0.23.48`
+- `rustls-pki-types@1.16.0`
 - `scopeguard@1.2.0`
 - `semver@1.0.28`
-- `serde@1.0.229`
-- `serde_core@1.0.229`
-- `serde_derive@1.0.229`
+- `serde@1.0.230`
+- `serde-untagged@0.1.9`
+- `serde_core@1.0.230`
+- `serde_derive@1.0.230`
 - `serde_derive_internals@0.29.1`
-- `serde_json@1.0.154`
+- `serde_json@1.0.157`
 - `serde_repr@0.1.21`
 - `serde_spanned@1.1.3`
 - `serde_with@3.25.0`
 - `serde_with_macros@3.25.0`
-- `serde-untagged@0.1.9`
 - `serialize-to-javascript@0.1.2`
 - `serialize-to-javascript-impl@0.1.2`
 - `servo_arc@0.4.3`
-- `sha2@0.11.2`
+- `sha2@0.11.3`
 - `shlex@2.0.1`
 - `siphasher@1.0.4`
 - `smallvec@1.16.6`
@@ -192,19 +198,23 @@ including AGPL/GPL/LGPL, CDDL, EPL, OSL, SSPL and every CC-BY-NC variant.
 - `unicode-ident@1.0.27`
 - `unicode-segmentation@1.13.3`
 - `unicode-width@0.2.3`
+- `ureq@3.6.0`
+- `ureq-proto@0.7.2`
 - `url@2.5.9`
-- `utf_types@1.0.0`
+- `utf8-zero@0.8.1`
 - `utf8_iter@1.1.0`
+- `utf_types@1.0.0`
 - `uuid@1.29.3`
 - `version_check@0.9.5`
-- `web_atoms@0.2.6`
 - `web-time@1.1.0`
+- `web_atoms@0.2.6`
 - `wgpu@30.0.2`
 - `wgpu-core@30.0.2`
 - `wgpu-core-deps-windows-linux-android@30.0.2`
 - `wgpu-hal@30.0.2`
 - `wgpu-naga-bridge@30.0.2`
 - `wgpu-types@30.0.2`
+- `window-vibrancy@0.8.1`
 - `windows@0.62.2`
 - `windows-collections@0.3.2`
 - `windows-core@0.62.2`
@@ -218,10 +228,10 @@ including AGPL/GPL/LGPL, CDDL, EPL, OSL, SSPL and every CC-BY-NC variant.
 - `windows-sys@0.61.2`
 - `windows-threading@0.2.1`
 - `windows-version@0.1.7`
-- `window-vibrancy@0.8.1`
 - `wry@0.57.4`
 - `zerocopy@0.8.66`
 - `zerocopy-derive@0.8.66`
+- `zeroize@1.9.2`
 - `zune-core@0.5.3`
 - `zune-jpeg@0.5.15`
 
@@ -230,24 +240,35 @@ including AGPL/GPL/LGPL, CDDL, EPL, OSL, SSPL and every CC-BY-NC variant.
 - `zerocopy@0.8.66`
 - `zerocopy-derive@0.8.66`
 
-### BSD-3-Clause (6)
+### BSD-3-Clause (8)
 
 - `alloc-no-stdlib@3.0.0`
 - `alloc-stdlib@0.3.0`
+- `aws-lc-sys@0.47.0`
 - `brotli@9.1.3`
 - `brotli-decompressor@6.4.0`
 - `moxcms@0.8.1`
 - `pxfm@0.1.30`
+- `subtle@2.6.1`
 
 ### CC0-1.0 (1)
 
 - `dunce@1.0.5`
 
-### ISC (1)
+### CDLA-Permissive-2.0 (1)
 
+- `webpki-roots@1.0.12`
+
+### ISC (6)
+
+- `aws-lc-rs@1.19.0`
+- `aws-lc-sys@0.47.0`
 - `libloading@0.8.9`
+- `rustls@0.23.48`
+- `rustls-webpki@0.103.17`
+- `untrusted@0.9.0`
 
-### MIT (247)
+### MIT (258)
 
 - `adler2@2.0.1`
 - `aho-corasick@1.1.5`
@@ -256,12 +277,13 @@ including AGPL/GPL/LGPL, CDDL, EPL, OSL, SSPL and every CC-BY-NC variant.
 - `anyhow@1.0.105`
 - `arrayvec@0.7.9`
 - `autocfg@1.5.1`
+- `aws-lc-sys@0.47.0`
 - `base64@0.23.1`
-- `bitflags@2.13.2`
 - `bit-set@0.10.0`
 - `bit-set@0.8.0`
 - `bit-vec@0.8.0`
 - `bit-vec@0.9.1`
+- `bitflags@2.13.2`
 - `block-buffer@0.12.1`
 - `brotli@9.1.3`
 - `brotli-decompressor@6.4.0`
@@ -271,17 +293,18 @@ including AGPL/GPL/LGPL, CDDL, EPL, OSL, SSPL and every CC-BY-NC variant.
 - `byteorder-lite@0.1.0`
 - `bytes@1.12.2`
 - `camino@1.2.6`
+- `cargo-platform@0.1.9`
 - `cargo_metadata@0.19.2`
 - `cargo_toml@1.0.1`
-- `cargo-platform@0.1.9`
 - `cc@1.12.0`
 - `cfb@0.14.0`
-- `cfg_aliases@0.2.2`
 - `cfg-if@1.0.5`
+- `cfg_aliases@0.2.2`
 - `clap@4.6.10`
 - `clap_builder@4.6.10`
 - `clap_derive@4.6.9`
 - `clap_lex@1.1.2`
+- `cmake@0.1.58`
 - `const-oid@0.10.3`
 - `cookie@0.18.3`
 - `cpufeatures@0.3.1`
@@ -314,6 +337,7 @@ including AGPL/GPL/LGPL, CDDL, EPL, OSL, SSPL and every CC-BY-NC variant.
 - `flate2@1.1.11`
 - `fnv@1.0.7`
 - `form_urlencoded@1.2.3`
+- `fs_extra@1.3.0`
 - `getrandom@0.3.4`
 - `getrandom@0.4.3`
 - `glob@0.3.4`
@@ -325,6 +349,7 @@ including AGPL/GPL/LGPL, CDDL, EPL, OSL, SSPL and every CC-BY-NC variant.
 - `heck@0.5.0`
 - `html5ever@0.39.0`
 - `http@1.5.0`
+- `httparse@1.10.1`
 - `hybrid-array@0.4.15`
 - `ico@0.6.0`
 - `ident_case@1.0.1`
@@ -336,6 +361,7 @@ including AGPL/GPL/LGPL, CDDL, EPL, OSL, SSPL and every CC-BY-NC variant.
 - `indexmap@2.14.2`
 - `infer@0.22.0`
 - `itoa@1.0.19`
+- `jobserver@0.1.35`
 - `json-patch@4.2.0`
 - `jsonptr@0.7.1`
 - `keyboard-types@0.8.3`
@@ -368,7 +394,7 @@ including AGPL/GPL/LGPL, CDDL, EPL, OSL, SSPL and every CC-BY-NC variant.
 - `phf_generator@0.13.1`
 - `phf_macros@0.13.1`
 - `phf_shared@0.13.1`
-- `pin-project-lite@0.2.18`
+- `pin-project-lite@0.2.19`
 - `plist@1.10.5`
 - `png@0.18.1`
 - `pollster@1.0.3`
@@ -386,28 +412,30 @@ including AGPL/GPL/LGPL, CDDL, EPL, OSL, SSPL and every CC-BY-NC variant.
 - `regex-automata@0.4.19`
 - `regex-syntax@0.8.12`
 - `renderdoc-sys@1.1.0`
-- `rustc_version@0.4.1`
 - `rustc-hash@1.1.0`
 - `rustc-hash@2.1.3`
+- `rustc_version@0.4.1`
+- `rustls@0.23.48`
+- `rustls-pki-types@1.16.0`
 - `same-file@1.0.6`
 - `schemars@0.8.22`
 - `schemars_derive@0.8.22`
 - `scopeguard@1.2.0`
 - `semver@1.0.28`
-- `serde@1.0.229`
-- `serde_core@1.0.229`
-- `serde_derive@1.0.229`
+- `serde@1.0.230`
+- `serde-untagged@0.1.9`
+- `serde_core@1.0.230`
+- `serde_derive@1.0.230`
 - `serde_derive_internals@0.29.1`
-- `serde_json@1.0.154`
+- `serde_json@1.0.157`
 - `serde_repr@0.1.21`
 - `serde_spanned@1.1.3`
 - `serde_with@3.25.0`
 - `serde_with_macros@3.25.0`
-- `serde-untagged@0.1.9`
 - `serialize-to-javascript@0.1.2`
 - `serialize-to-javascript-impl@0.1.2`
 - `servo_arc@0.4.3`
-- `sha2@0.11.2`
+- `sha2@0.11.3`
 - `sharded-slab@0.1.7`
 - `shlex@2.0.1`
 - `simd-adler32@0.3.10`
@@ -453,17 +481,20 @@ including AGPL/GPL/LGPL, CDDL, EPL, OSL, SSPL and every CC-BY-NC variant.
 - `unicode-ident@1.0.27`
 - `unicode-segmentation@1.13.3`
 - `unicode-width@0.2.3`
+- `ureq@3.6.0`
+- `ureq-proto@0.7.2`
 - `url@2.5.9`
 - `urlpattern@0.6.0`
-- `utf_types@1.0.0`
+- `utf8-zero@0.8.1`
 - `utf8_iter@1.1.0`
+- `utf_types@1.0.0`
 - `uuid@1.29.3`
 - `version_check@0.9.5`
 - `vswhom@0.1.0`
 - `vswhom-sys@0.1.3`
 - `walkdir@2.5.1`
-- `web_atoms@0.2.6`
 - `web-time@1.1.0`
+- `web_atoms@0.2.6`
 - `webview2-com@0.39.1`
 - `webview2-com-macros@0.8.1`
 - `webview2-com-sys@0.39.1`
@@ -474,6 +505,7 @@ including AGPL/GPL/LGPL, CDDL, EPL, OSL, SSPL and every CC-BY-NC variant.
 - `wgpu-naga-bridge@30.0.2`
 - `wgpu-types@30.0.2`
 - `winapi-util@0.1.11`
+- `window-vibrancy@0.8.1`
 - `windows@0.62.2`
 - `windows-collections@0.3.2`
 - `windows-core@0.62.2`
@@ -487,18 +519,19 @@ including AGPL/GPL/LGPL, CDDL, EPL, OSL, SSPL and every CC-BY-NC variant.
 - `windows-sys@0.61.2`
 - `windows-threading@0.2.1`
 - `windows-version@0.1.7`
-- `window-vibrancy@0.8.1`
 - `winnow@1.0.5`
 - `winreg@0.56.0`
 - `wry@0.57.4`
 - `zerocopy@0.8.66`
 - `zerocopy-derive@0.8.66`
+- `zeroize@1.9.2`
 - `zmij@1.0.23`
 - `zune-core@0.5.3`
 - `zune-jpeg@0.5.15`
 
-### MIT-0 (1)
+### MIT-0 (2)
 
+- `aws-lc-sys@0.47.0`
 - `dunce@1.0.5`
 
 ### MPL-2.0 (5)
@@ -553,50 +586,19 @@ including AGPL/GPL/LGPL, CDDL, EPL, OSL, SSPL and every CC-BY-NC variant.
 - `zune-core@0.5.3`
 - `zune-jpeg@0.5.15`
 
-## Workspace crates
+### Unlicensed (13)
 
-`dd-core`, `dd-ipc`, `dd-diagnostics`, `discodesk-engine` and `discodesk-studio` are
-first-party and are reported as unlicensed, which is accurate: the project licence
-is **not yet decided**. See `LICENSE` and `docs/GATE0_PLAN.md` D1. They are excluded
-from the policy check through `[licenses.private] ignore = true` because they are
-`publish = false` local crates, not third-party dependencies.
+- `dd-analysis@0.1.0`
+- `dd-audio@0.1.0`
+- `dd-core@0.1.0`
+- `dd-diagnostics@0.1.0`
+- `dd-dock@0.1.0`
+- `dd-dsp@0.1.0`
+- `dd-ipc@0.1.0`
+- `dd-models@0.1.0`
+- `dd-platform@0.1.0`
+- `dd-renderer@0.1.0`
+- `discodesk-engine@0.1.0`
+- `discodesk-studio@0.1.0`
+- `discodesk-telemetry@0.1.0`
 
-## npm packages (Studio frontend)
-
-The Studio frontend is built with npm; `apps/discodesk-studio/package-lock.json` is
-the authoritative resolved set. Every direct dependency and devDependency is
-MIT or Apache-2.0 OR MIT:
-
-| Package | Licence |
-|---|---|
-| `@tauri-apps/api` | Apache-2.0 OR MIT |
-| `react` | MIT |
-| `react-dom` | MIT |
-| `vite` | MIT |
-| `@vitejs/plugin-react` | MIT |
-| `typescript` | Apache-2.0 |
-| `vitest` | MIT |
-| `jsdom` | MIT |
-| `@testing-library/react` | MIT |
-| `@testing-library/jest-dom` | MIT |
-| `@types/react` | MIT |
-| `@types/react-dom` | MIT |
-| `@types/node` | MIT |
-| `@tauri-apps/cli` | Apache-2.0 OR MIT |
-
-Bun is deliberately **not** used: it statically links JavaScriptCore/WebKit under
-LGPL-2. See `docs/ADR/0008`.
-
-## Runtime components that are NOT open source
-
-These are not Rust crates or npm packages, but they ship with (or are required by)
-the product and are disclosed separately:
-
-| Component | Terms | Status |
-|---|---|---|
-| Microsoft Edge WebView2 Runtime | Proprietary Microsoft EULA | Required at runtime by the Studio |
-| MSVC C/C++ runtime | Microsoft Visual C++ redistributable terms | Statically linked by MSVC builds (`static_vcruntime`) |
-| `WebView2Loader.dll` | Microsoft redistributable | Ships with a Tauri Windows build |
-| DiscoDesk Studio app icon | First-party, provisional | Generated for this repository; replace before release |
-
-No statement anywhere may claim the shipped application is entirely open source.

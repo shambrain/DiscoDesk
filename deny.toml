@@ -72,6 +72,12 @@ allow = [
     # Windows-relevant dependency of the Tauri stack. Accepting it is a policy
     # decision, recorded here rather than in a waiver.
     "Zlib",
+    # `CDLA-Permissive-2.0` is the Community Data License Agreement (permissive),
+    # used by `webpki-roots` for the Mozilla CA certificate bundle that the
+    # `dd-models` HTTPS transport trusts. It permits commercial use and
+    # redistribution and requires the licence and attribution to travel with the
+    # data; the crate is used unmodified. See docs/AI_MODEL_REGISTRY.md.
+    "CDLA-Permissive-2.0",
     "Unicode-3.0",
     "Unicode-DFS-2016",
     "MPL-2.0",
