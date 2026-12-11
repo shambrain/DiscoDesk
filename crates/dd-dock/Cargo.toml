@@ -1,0 +1,19 @@
+[package]
+name = "dd-dock"
+description = "DiscoDesk dock layout, settings and persistence. No OS handles and no GPU state."
+publish = false
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+dd-renderer = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }

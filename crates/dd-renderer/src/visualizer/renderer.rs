@@ -101,8 +101,19 @@ impl VisualizerRenderer {
     /// Returns [`RenderError::Surface`] when the shader fails to compile, which would be a
     /// programming error in the WGSL.
     pub fn new(renderer: &Renderer) -> Result<Self, RenderError> {
-        let device = renderer.device().clone();
-        let queue = renderer.queue().clone();
+        Self::from_device(renderer.device(), renderer.queue())
+    }
+
+    /// Builds the pipeline on a device the caller owns.
+    ///
+    /// The dock runs on its own thread with its own device, so it cannot borrow the
+    /// wallpaper renderer.
+    pub(crate) fn from_device(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+    ) -> Result<Self, RenderError> {
+        let device = device.clone();
+        let queue = queue.clone();
 
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("visualizer"),
@@ -233,6 +244,81 @@ impl VisualizerRenderer {
         time_seconds: f32,
         dt_seconds: f32,
     ) -> Result<Frame, RenderError> {
+        let (width, height, submit_micros) =
+            self.draw(size, settings, input, time_seconds, dt_seconds)?;
+        let read_started = Instant::now();
+        let (padded_bytes_per_row, readback) = self.copy_target(width, height)?;
+        let slice = readback.slice(..);
+        readback.map_async(wgpu::MapMode::Read, .., |_result| {});
+        self.device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .map_err(|err| RenderError::Readback(err.to_string()))?;
+
+        let mut rgba = Vec::with_capacity((width * height * BYTES_PER_PIXEL) as usize);
+        {
+            let view = slice
+                .get_mapped_range()
+                .map_err(|err| RenderError::Readback(err.to_string()))?;
+            let row_bytes = (width * BYTES_PER_PIXEL) as usize;
+            let padded = padded_bytes_per_row as usize;
+            for row in 0..height as usize {
+                let start = row * padded;
+                rgba.extend_from_slice(&view[start..start + row_bytes]);
+            }
+        }
+        readback.unmap();
+        let readback_micros = read_started.elapsed().as_micros() as u64;
+
+        Ok(Frame {
+            width,
+            height,
+            rgba,
+            submit_micros,
+            readback_micros,
+        })
+    }
+
+    /// Draws one frame into the internal texture without reading it back.
+    ///
+    /// The dock composes [`Self::texture_view`] onto its own surface, so it must not pay
+    /// for a GPU-to-CPU copy per frame.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::render`], minus the readback failure.
+    pub fn render_to_texture(
+        &mut self,
+        size: (u32, u32),
+        settings: &VisualizerSettings,
+        input: &VisualizerInput,
+        time_seconds: f32,
+        dt_seconds: f32,
+    ) -> Result<(), RenderError> {
+        self.draw(size, settings, input, time_seconds, dt_seconds)
+            .map(|_| ())
+    }
+
+    /// The texture the last [`Self::render_to_texture`] drew into.
+    #[must_use]
+    pub fn texture_view(&self) -> Option<&wgpu::TextureView> {
+        self.target_view.as_ref()
+    }
+
+    /// The colour format of [`Self::texture_view`].
+    #[must_use]
+    pub const fn texture_format(&self) -> wgpu::TextureFormat {
+        wgpu::TextureFormat::Rgba8UnormSrgb
+    }
+
+    /// Draws one frame into the internal target and returns its size and submit time.
+    fn draw(
+        &mut self,
+        size: (u32, u32),
+        settings: &VisualizerSettings,
+        input: &VisualizerInput,
+        time_seconds: f32,
+        dt_seconds: f32,
+    ) -> Result<(u32, u32, u64), RenderError> {
         let settings = settings
             .clone()
             .sanitised()
@@ -329,23 +415,10 @@ impl VisualizerRenderer {
             .write_buffer(&self.audio, 0, bytemuck::cast_slice(&audio));
 
         self.ensure_target(width, height);
-        let target = self
-            .target
-            .as_ref()
-            .ok_or_else(|| RenderError::Readback("visualizer target was not created".to_owned()))?;
         let view = self
             .target_view
             .as_ref()
             .ok_or_else(|| RenderError::Readback("visualizer target view is missing".to_owned()))?;
-
-        let padded_bytes_per_row = align(width * BYTES_PER_PIXEL, ROW_ALIGNMENT);
-        let readback_size = u64::from(padded_bytes_per_row) * u64::from(height);
-        let readback = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("visualizer-readback"),
-            size: readback_size,
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-            mapped_at_creation: false,
-        });
 
         let submit_started = Instant::now();
         let mut encoder = self
@@ -374,6 +447,29 @@ impl VisualizerRenderer {
             pass.set_bind_group(0, &self.bind_group, &[]);
             pass.draw(0..3, 0..1);
         }
+        self.queue.submit(Some(encoder.finish()));
+        Ok((width, height, submit_started.elapsed().as_micros() as u64))
+    }
+
+    /// Copies the internal target into a mapped-read buffer.
+    fn copy_target(&self, width: u32, height: u32) -> Result<(u32, wgpu::Buffer), RenderError> {
+        let target = self
+            .target
+            .as_ref()
+            .ok_or_else(|| RenderError::Readback("visualizer target was not created".to_owned()))?;
+        let padded_bytes_per_row = align(width * BYTES_PER_PIXEL, ROW_ALIGNMENT);
+        let readback_size = u64::from(padded_bytes_per_row) * u64::from(height);
+        let readback = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("visualizer-readback"),
+            size: readback_size,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("visualizer-readback"),
+            });
         encoder.copy_texture_to_buffer(
             wgpu::TexelCopyTextureInfo {
                 texture: target,
@@ -396,37 +492,7 @@ impl VisualizerRenderer {
             },
         );
         self.queue.submit(Some(encoder.finish()));
-        let submit_micros = submit_started.elapsed().as_micros() as u64;
-
-        let read_started = Instant::now();
-        let slice = readback.slice(..);
-        readback.map_async(wgpu::MapMode::Read, .., |_result| {});
-        self.device
-            .poll(wgpu::PollType::wait_indefinitely())
-            .map_err(|err| RenderError::Readback(err.to_string()))?;
-
-        let mut rgba = Vec::with_capacity((width * height * BYTES_PER_PIXEL) as usize);
-        {
-            let view = slice
-                .get_mapped_range()
-                .map_err(|err| RenderError::Readback(err.to_string()))?;
-            let row_bytes = (width * BYTES_PER_PIXEL) as usize;
-            let padded = padded_bytes_per_row as usize;
-            for row in 0..height as usize {
-                let start = row * padded;
-                rgba.extend_from_slice(&view[start..start + row_bytes]);
-            }
-        }
-        readback.unmap();
-        let readback_micros = read_started.elapsed().as_micros() as u64;
-
-        Ok(Frame {
-            width,
-            height,
-            rgba,
-            submit_micros,
-            readback_micros,
-        })
+        Ok((padded_bytes_per_row, readback))
     }
 
     fn ensure_target(&mut self, width: u32, height: u32) {
@@ -444,7 +510,10 @@ impl VisualizerRenderer {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: wgpu::TextureFormat::Rgba8UnormSrgb,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::COPY_SRC
+                // The dock composites this texture instead of reading it back.
+                | wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
         });
         self.target_view = Some(texture.create_view(&wgpu::TextureViewDescriptor::default()));

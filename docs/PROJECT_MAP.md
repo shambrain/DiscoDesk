@@ -30,13 +30,14 @@ Use this map to navigate without loading the entire architecture and research co
 | `crates/dd-diagnostics` | Privacy-preserving structured events, path redaction, rotating log | Implemented, tested |
 | `crates/dd-dsp` | Deterministic FFT, six bands, flux, onsets, envelopes | Implemented, tested |
 | `crates/dd-audio` | WASAPI system loopback, ring, capture stats, recovery | Implemented, tested |
-| `crates/dd-platform` | Read-only desktop wallpaper discovery, host capability reporting | Implemented, tested |
+| `crates/dd-platform` | Read-only desktop wallpaper discovery, host capability reporting, native windows (desktop host, dock popup) | Implemented, tested |
 | `crates/dd-analysis` | Guarded decode, deterministic visual maps, versioned analysis cache | Implemented, tested |
-| `crates/dd-renderer` | Offscreen wgpu renderer, WGSL shader, motion budget, audio mapping, JPEG preview | Implemented, tested |
+| `crates/dd-renderer` | Offscreen wgpu renderer, WGSL shaders, motion budget, audio mapping, sixteen visualizer styles, dock chrome + composite | Implemented, tested |
+| `crates/dd-dock` | Dock settings, pure layout, atomic versioned persistence | Implemented, tested |
 | `apps/discodesk-engine` | Background engine binary: IPC server, audio ownership, wallpaper pipeline, renderer | Implemented, tested |
 | `apps/discodesk-telemetry` | Telemetry CLI over IPC | Implemented, tested |
-| `apps/discodesk-studio/src-tauri` | Tauri v2 shell, `EngineClient`, eleven IPC commands, `--probe` mode | Implemented, tested |
-| `apps/discodesk-studio/src` | React 19 + TypeScript control UI: status, audio panel, wallpaper preview and controls | Implemented, tested |
+| `apps/discodesk-studio/src-tauri` | Tauri v2 shell, `EngineClient`, fifteen IPC commands, `--probe` mode | Implemented, tested |
+| `apps/discodesk-studio/src` | React 19 + TypeScript control UI: status, audio panel, wallpaper preview and controls, visualizer and DiscoDock panels | Implemented, tested |
 | `dd-package`, `dd-steam`, `dd-desktop-automation` | Deferred to their gates | **Must not exist** (enforced by `scripts/check.ps1`) |
 
 ## Task-to-section map

@@ -17,6 +17,7 @@ import {
 } from './connection';
 import WallpaperPanel from './WallpaperPanel';
 import VisualizerPanel from './VisualizerPanel';
+import DockPanel from './DockPanel';
 
 /** How often the Studio asks the engine for status and audio. */
 const POLL_INTERVAL_MS = 1000;
@@ -142,6 +143,8 @@ export default function App(): React.JSX.Element {
       <WallpaperPanel />
 
       <VisualizerPanel />
+
+      <DockPanel />
 
       <section className="audio" data-kind={audio.kind} aria-label="Audio capture">
         <div className="audio__head">

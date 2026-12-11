@@ -74,6 +74,10 @@ pub fn run() {
             commands::start_desktop_host,
             commands::stop_desktop_host,
             commands::desktop_host_status,
+            commands::start_dock,
+            commands::stop_dock,
+            commands::dock_status,
+            commands::set_dock_settings,
             commands::engine_endpoint,
             commands::engine_disconnect
         ])

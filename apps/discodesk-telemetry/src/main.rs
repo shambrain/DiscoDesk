@@ -134,6 +134,26 @@ struct Cli {
     /// Stop desktop hosting, print the status, then exit.
     #[arg(long)]
     host_stop: bool,
+
+    /// Show the native dock, print its status, then exit.
+    #[arg(long)]
+    dock_start: bool,
+
+    /// Hide the native dock, print its status, then exit.
+    #[arg(long)]
+    dock_stop: bool,
+
+    /// Print the dock status and exit.
+    #[arg(long)]
+    dock_status: bool,
+
+    /// Set the dock edge (bottom, top, left, right) before starting or printing.
+    #[arg(long, value_name = "EDGE")]
+    dock_edge: Option<String>,
+
+    /// Set the dock's embedded visualizer style before starting or printing.
+    #[arg(long, value_name = "NAME")]
+    dock_style: Option<String>,
 }
 
 fn main() -> ExitCode {
@@ -193,6 +213,66 @@ fn run(cli: &Cli, endpoint: &str) -> Result<ExitCode, String> {
             "GetDesktopHostStatus"
         };
         let response = request(transport.as_mut(), request_id, command, None)?;
+        print_response(cli.json, &response);
+        return Ok(ExitCode::SUCCESS);
+    }
+
+    if cli.dock_start
+        || cli.dock_stop
+        || cli.dock_status
+        || cli.dock_edge.is_some()
+        || cli.dock_style.is_some()
+    {
+        // Settings are patched onto the engine's current dock settings so a single flag
+        // never has to resend every field.
+        if cli.dock_edge.is_some() || cli.dock_style.is_some() {
+            let current = request(transport.as_mut(), request_id, "GetDockStatus", None)?;
+            request_id = request_id.wrapping_add(1).max(1);
+            let mut settings = current
+                .result
+                .as_ref()
+                .and_then(|result| result.get("settings"))
+                .cloned()
+                .ok_or("the engine did not report its dock settings")?;
+            if let Some(edge) = &cli.dock_edge {
+                if !matches!(edge.as_str(), "bottom" | "top" | "left" | "right") {
+                    return Err(format!(
+                        "--dock-edge must be bottom, top, left or right, got {edge}"
+                    ));
+                }
+                settings["edge"] = Value::String(edge.clone());
+            }
+            if let Some(style) = &cli.dock_style {
+                settings["visualizer"]["style"] = Value::String(style.clone());
+            }
+            let applied = request(
+                transport.as_mut(),
+                request_id,
+                "SetDockSettings",
+                Some(serde_json::json!({ "settings": settings })),
+            )?;
+            request_id = request_id.wrapping_add(1).max(1);
+            if !cli.dock_start && !cli.dock_stop {
+                print_response(cli.json, &applied);
+                return Ok(ExitCode::SUCCESS);
+            }
+        }
+
+        if cli.dock_start || cli.dock_stop {
+            let command = if cli.dock_start {
+                "StartDock"
+            } else {
+                "StopDock"
+            };
+            let response = request(transport.as_mut(), request_id, command, None)?;
+            request_id = request_id.wrapping_add(1).max(1);
+            if !cli.dock_status {
+                print_response(cli.json, &response);
+                return Ok(ExitCode::SUCCESS);
+            }
+        }
+
+        let response = request(transport.as_mut(), request_id, "GetDockStatus", None)?;
         print_response(cli.json, &response);
         return Ok(ExitCode::SUCCESS);
     }

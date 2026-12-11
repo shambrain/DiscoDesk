@@ -113,6 +113,14 @@ pub enum Command {
     StopDesktopHost,
     /// Ask for desktop host state, monitors and recovery events (Gate 3).
     GetDesktopHostStatus,
+    /// Show the native DiscoDock (Phase 5).
+    StartDock,
+    /// Hide the native dock and stop its thread (Phase 5).
+    StopDock,
+    /// Ask for dock state, position, frames and settings (Phase 5).
+    GetDockStatus,
+    /// Replace the dock settings and persist them (Phase 5).
+    SetDockSettings,
     /// Ask the engine to shut down.
     ShutdownEngine,
 }
@@ -153,6 +161,10 @@ impl Command {
             Self::StartDesktopHost => "StartDesktopHost",
             Self::StopDesktopHost => "StopDesktopHost",
             Self::GetDesktopHostStatus => "GetDesktopHostStatus",
+            Self::StartDock => "StartDock",
+            Self::StopDock => "StopDock",
+            Self::GetDockStatus => "GetDockStatus",
+            Self::SetDockSettings => "SetDockSettings",
             Self::ShutdownEngine => "ShutdownEngine",
         }
     }
@@ -191,6 +203,10 @@ impl Command {
             "StartDesktopHost" => Ok(Self::StartDesktopHost),
             "StopDesktopHost" => Ok(Self::StopDesktopHost),
             "GetDesktopHostStatus" => Ok(Self::GetDesktopHostStatus),
+            "StartDock" => Ok(Self::StartDock),
+            "StopDock" => Ok(Self::StopDock),
+            "GetDockStatus" => Ok(Self::GetDockStatus),
+            "SetDockSettings" => Ok(Self::SetDockSettings),
             "ShutdownEngine" => Ok(Self::ShutdownEngine),
             other => Err(IpcError::UnknownCommand(other.to_owned())),
         }
@@ -228,6 +244,10 @@ impl Command {
             Self::StartDesktopHost,
             Self::StopDesktopHost,
             Self::GetDesktopHostStatus,
+            Self::StartDock,
+            Self::StopDock,
+            Self::GetDockStatus,
+            Self::SetDockSettings,
             Self::ShutdownEngine,
         ]
     }
@@ -644,6 +664,27 @@ impl GetVisualizerFramePayload {
     }
 }
 
+/// The payload of the `SetDockSettings` command.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SetDockSettingsPayload {
+    /// The complete dock settings object. The engine validates it field by field; this
+    /// layer only refuses a value that is not an object at all.
+    pub settings: serde_json::Value,
+}
+
+impl SetDockSettingsPayload {
+    /// Validates the payload.
+    pub fn validate(&self) -> Result<(), IpcError> {
+        if !self.settings.is_object() {
+            return Err(IpcError::InvalidArgument(
+                "settings must be a JSON object".to_owned(),
+            ));
+        }
+        Ok(())
+    }
+}
+
 /// The error body carried by a failure response.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ErrorPayload {
@@ -787,6 +828,10 @@ impl RequestEnvelope {
                     payload.validate()?;
                 }
             }
+            Command::SetDockSettings => {
+                let payload = self.typed_payload::<SetDockSettingsPayload>(command)?;
+                payload.validate()?;
+            }
             Command::GetEngineStatus
             | Command::GetPlatformCapabilities
             | Command::GetAudioSources
@@ -804,6 +849,9 @@ impl RequestEnvelope {
             | Command::StartDesktopHost
             | Command::StopDesktopHost
             | Command::GetDesktopHostStatus
+            | Command::StartDock
+            | Command::StopDock
+            | Command::GetDockStatus
             | Command::ShutdownEngine => {
                 if self.payload.is_some() {
                     return Err(IpcError::InvalidArgument(format!(

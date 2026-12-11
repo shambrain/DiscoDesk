@@ -218,6 +218,10 @@ Names are part of the protocol and must not change within a version.
 | `StartDesktopHost` | — | **Implemented (Gate 3)**: hosts the wallpaper behind the desktop icons; opt-in |
 | `StopDesktopHost` | — | **Implemented (Gate 3)**: stops hosting and restores the normal desktop |
 | `GetDesktopHostStatus` | — | **Implemented (Gate 3)**: running, monitors, frames, `visible`, events |
+| `StartDock` | — | **Implemented (Phase 5)**: shows the native dock; returns the dock status |
+| `StopDock` | — | **Implemented (Phase 5)**: hides the dock and joins its thread |
+| `GetDockStatus` | — | **Implemented (Phase 5)**: running, position, frames, settings, events |
+| `SetDockSettings` | `{settings}` | **Implemented (Phase 5)**: validated, persisted, applied live |
 | `ShutdownEngine` | — | **Implemented**: replies, then stops the listener and exits `0` |
 | `GetAudioSources` | — | Refused: Gate 6 (per-application capture) |
 | `SetAudioSource` | `{mode, source_id?}` | Refused: Gate 6 |
@@ -398,6 +402,38 @@ rather than truncating the image.
 compositor still does not show it. Only an actual desktop capture (the diagnostic script)
 can establish compositing. No client may describe the desktop as animated without that
 evidence. See `docs/GATE3_ROOT_CAUSE.md`.
+
+### 6.5 Dock status (Phase 5)
+
+`StartDock`, `StopDock`, `GetDockStatus` and `SetDockSettings` return the same object:
+
+```json
+{
+  "running": true,
+  "x": 1440, "top": 1283, "width": 560, "height": 92,
+  "frames": 219, "occluded": 0,
+  "uptimeMs": 5200, "frameMicros": 15496,
+  "adapter": { "name": "AMD Radeon RX 6700 XT", "backend": "Dx12" },
+  "error": null,
+  "settings": {
+    "enabledOnStart": false, "edge": "bottom", "monitorId": null,
+    "width": 560, "height": 92, "scale": 1.0,
+    "offsetX": 0, "offsetY": 0, "margin": 14,
+    "cornerRadius": 24, "opacity": 0.94,
+    "accent": [0.03, 0.85, 0.91],
+    "showVisualizer": true, "autoHide": false,
+    "visualizer": { "style": "classic-bars", "backgroundAlpha": 0.0 }
+  },
+  "events": ["dock starting", "dock window created at DockRect { x: 1440, y: 1283, width: 560, height: 92 }"]
+}
+```
+
+`x`, `top`, `width` and `height` are physical pixels in virtual-screen coordinates, and are
+`0` until the thread has created and placed the window. `frames` counts presented frames,
+not drawn ones; `occluded` counts swap-chain requests the compositor refused. There is no
+`visible` field: a window can be present and still not be shown, so the dock does not
+pretend to know. `SetDockSettings` takes the **complete** settings object (the client sends
+back what it read, with one field changed) and refuses unknown fields.
 ### 6.1 Capability reporting is honest
 
 `GetPlatformCapabilities` at Gate 0 reports `probed: false` and `"unknown"` for

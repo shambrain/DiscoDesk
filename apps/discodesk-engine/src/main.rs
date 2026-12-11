@@ -34,6 +34,7 @@
 #![forbid(unsafe_code)]
 
 mod desktop;
+mod dock;
 mod render;
 
 use std::process::ExitCode;
@@ -49,11 +50,13 @@ use dd_ipc::IpcError;
 use dd_ipc::frame::Frame;
 use dd_ipc::protocol::{
     Command, ErrorPayload, GetPreviewFramePayload, GetVisualizerFramePayload, PROTOCOL_VERSION,
-    RequestEnvelope, ResponseEnvelope, SelectWallpaperPayload, SetRenderSettingsPayload,
+    RequestEnvelope, ResponseEnvelope, SelectWallpaperPayload, SetDockSettingsPayload,
+    SetRenderSettingsPayload,
 };
 use dd_ipc::transport::{Listener, Transport};
 use dd_renderer::{AudioInput, RenderSettings, VisualizerInput, VisualizerSettings};
 use desktop::DesktopService;
+use dock::DockService;
 use render::RenderService;
 use serde_json::json;
 
@@ -282,6 +285,10 @@ fn run(cli: &Cli) -> Result<ExitCode, String> {
     // client asks, so starting the engine never changes the desktop by itself.
     let desktop = Arc::new(DesktopService::new());
 
+    // Phase 5: the dock is a separate opt-in window. It loads the saved settings here so
+    // the first status already reports what the user chose last time.
+    let dock = Arc::new(DockService::new());
+
     let mut listener = dd_ipc::listener(&endpoint).map_err(|err| match err {
         IpcError::EndpointUnavailable(detail) => {
             format!("could not create the IPC endpoint at {endpoint}: {detail}")
@@ -309,6 +316,14 @@ fn run(cli: &Cli) -> Result<ExitCode, String> {
     if let Err(err) = &audio_start {
         tracing::warn!(target: "discodesk_engine", error = %err, "audio capture did not start");
         eprintln!("audio capture unavailable: {err}");
+    }
+
+    // Phase 5: a dock the user asked to keep is started with the engine. Defaults are
+    // off, so a fresh install never puts a window on the desktop unasked.
+    if dock.settings().enabled_on_start
+        && let Err(err) = dock.start(Arc::clone(&audio))
+    {
+        tracing::warn!(target: "discodesk_engine", error = %err, "dock did not start");
     }
 
     // Gate 2: load whatever Windows is actually showing, so the first preview is
@@ -348,11 +363,15 @@ fn run(cli: &Cli) -> Result<ExitCode, String> {
         &audio,
         render.as_ref(),
         &desktop,
+        &dock,
         listener.as_mut(),
     );
 
-    // Always attempt a clean stop, even if serving failed. The desktop is restored
-    // first so the user's wallpaper comes back before audio stops.
+    // Always attempt a clean stop, even if serving failed. The dock and the desktop are
+    // restored first so the user's screen comes back before audio stops.
+    if let Err(err) = dock.stop() {
+        tracing::warn!(target: "discodesk_engine", error = %err, "dock did not stop cleanly");
+    }
     if let Err(err) = desktop.stop() {
         tracing::warn!(target: "discodesk_engine", error = %err, "desktop host did not stop cleanly");
     }
@@ -384,14 +403,34 @@ fn default_endpoint() -> String {
     dd_ipc::default_endpoint_path()
 }
 
+/// The engine services a command may touch.
+///
+/// Grouped so the dispatcher stays inside the argument limit and so a future service
+/// cannot be added to one call site and forgotten at another.
+struct Services<'a> {
+    engine: &'a Engine,
+    audio: &'a Arc<AudioService>,
+    render: Option<&'a Arc<RenderService>>,
+    desktop: &'a Arc<DesktopService>,
+    dock: &'a Arc<DockService>,
+}
+
 /// Accepts and serves connections until a client requests shutdown.
 fn serve(
     engine: &Engine,
     audio: &Arc<AudioService>,
     render: Option<&Arc<RenderService>>,
     desktop: &Arc<DesktopService>,
+    dock: &Arc<DockService>,
     listener: &mut dyn Listener,
 ) -> Result<(), IpcError> {
+    let services = Services {
+        engine,
+        audio,
+        render,
+        desktop,
+        dock,
+    };
     loop {
         let mut transport = match listener.accept() {
             Ok(transport) => transport,
@@ -403,7 +442,7 @@ fn serve(
             }
         };
 
-        match serve_connection(engine, audio, render, desktop, transport.as_mut()) {
+        match serve_connection(&services, transport.as_mut()) {
             Ok(ConnectionOutcome::Shutdown) => return Ok(()),
             Ok(ConnectionOutcome::Closed) => {}
             Err(err) => {
@@ -426,10 +465,7 @@ enum ConnectionOutcome {
 
 /// Serves one connection.
 fn serve_connection(
-    engine: &Engine,
-    audio: &Arc<AudioService>,
-    render: Option<&Arc<RenderService>>,
-    desktop: &Arc<DesktopService>,
+    services: &Services<'_>,
     transport: &mut dyn Transport,
 ) -> Result<ConnectionOutcome, IpcError> {
     loop {
@@ -492,15 +528,7 @@ fn serve_connection(
             "handling command"
         );
 
-        let (response, shutdown) = handle(
-            engine,
-            audio,
-            render,
-            desktop,
-            command,
-            request.payload.as_ref(),
-            request_id,
-        );
+        let (response, shutdown) = handle(services, command, request.payload.as_ref(), request_id);
         send_response(transport, &response)?;
 
         if shutdown {
@@ -527,14 +555,18 @@ fn send_response(
 ///
 /// Returns the response and whether the engine should shut down afterwards.
 fn handle(
-    engine: &Engine,
-    audio: &Arc<AudioService>,
-    render: Option<&Arc<RenderService>>,
-    desktop: &Arc<DesktopService>,
+    services: &Services<'_>,
     command: Command,
     payload: Option<&serde_json::Value>,
     request_id: u64,
 ) -> (ResponseEnvelope, bool) {
+    let Services {
+        engine,
+        audio,
+        render,
+        desktop,
+        dock,
+    } = *services;
     match command {
         Command::GetEngineStatus => {
             let status = engine.status();
@@ -790,6 +822,61 @@ fn handle(
             false,
         ),
 
+        Command::StartDock => match dock.start(Arc::clone(audio)) {
+            Ok(()) => (
+                ResponseEnvelope::ok(request_id, Some(dock_json(dock))),
+                false,
+            ),
+            Err(err) => {
+                let payload = ErrorPayload::new(dd_ipc::ErrorCode::Internal, err);
+                (ResponseEnvelope::err(request_id, &payload), false)
+            }
+        },
+
+        Command::StopDock => match dock.stop() {
+            Ok(()) => (
+                ResponseEnvelope::ok(request_id, Some(dock_json(dock))),
+                false,
+            ),
+            Err(err) => {
+                let payload = ErrorPayload::new(dd_ipc::ErrorCode::Internal, err);
+                (ResponseEnvelope::err(request_id, &payload), false)
+            }
+        },
+
+        Command::GetDockStatus => (
+            ResponseEnvelope::ok(request_id, Some(dock_json(dock))),
+            false,
+        ),
+
+        Command::SetDockSettings => {
+            let parsed = payload
+                .cloned()
+                .and_then(|value| serde_json::from_value::<SetDockSettingsPayload>(value).ok());
+            let Some(request) = parsed else {
+                return invalid_argument(request_id, "SetDockSettings requires a settings object");
+            };
+            let settings = match serde_json::from_value::<dd_dock::DockSettings>(request.settings) {
+                Ok(settings) => settings,
+                Err(err) => {
+                    return invalid_argument(
+                        request_id,
+                        &format!("the dock settings are invalid: {err}"),
+                    );
+                }
+            };
+            match dock.set_settings(settings) {
+                Ok(()) => (
+                    ResponseEnvelope::ok(request_id, Some(dock_json(dock))),
+                    false,
+                ),
+                Err(err) => {
+                    let payload = ErrorPayload::new(dd_ipc::ErrorCode::InvalidArgument, err);
+                    (ResponseEnvelope::err(request_id, &payload), false)
+                }
+            }
+        }
+
         Command::ShutdownEngine => {
             let body = json!({
                 "state": EngineState::Stopped.name(),
@@ -836,6 +923,11 @@ fn with_render(
     }
 }
 
+/// The dock status as a protocol object.
+fn dock_json(dock: &DockService) -> serde_json::Value {
+    serde_json::to_value(dock.status()).unwrap_or(serde_json::Value::Null)
+}
+
 /// The desktop host status, plus a `compositing` marker and a `visible` claim gate.
 ///
 /// `visible` is **not** derived from internal state: a window can be alive, presenting and
@@ -878,22 +970,41 @@ const fn gate_for(command: Command) -> &'static str {
 mod tests {
     use super::*;
 
+    /// Builds the service group the dispatcher expects, around a fresh engine.
+    fn group<'a>(
+        engine: &'a Engine,
+        audio: &'a Arc<AudioService>,
+        desktop: &'a Arc<DesktopService>,
+        dock: &'a Arc<DockService>,
+    ) -> Services<'a> {
+        Services {
+            engine,
+            audio,
+            render: None,
+            desktop,
+            dock,
+        }
+    }
+
     #[test]
     fn every_command_has_a_defined_answer() {
         // Guards against a new `Command` variant silently falling through to
         // the catch-all without a gate mapping.
         let audio = Arc::new(AudioService::new());
         let desktop = Arc::new(DesktopService::new());
+        let dock = Arc::new(DockService::new());
         for command in Command::all() {
-            // Starting the real host would put windows on the developer's desktop;
-            // that path is covered by the ignored integration test and the diagnostics.
-            if matches!(command, Command::StartDesktopHost) {
-                assert_eq!(command.name(), "StartDesktopHost");
+            // Starting the real host or dock would put windows on the developer's
+            // desktop; those paths are covered by the ignored hardware tests and the
+            // diagnostics.
+            if matches!(command, Command::StartDesktopHost | Command::StartDock) {
+                assert!(!command.name().is_empty());
                 continue;
             }
             let engine = Engine::new();
             engine.start().expect("engine should start");
-            let (response, shutdown) = handle(&engine, &audio, None, &desktop, *command, None, 7);
+            let (response, shutdown) =
+                handle(&group(&engine, &audio, &desktop, &dock), *command, None, 7);
             assert_eq!(response.request_id, 7);
             assert_eq!(response.version, PROTOCOL_VERSION);
             match command {
@@ -905,6 +1016,8 @@ mod tests {
                 | Command::StopAudio
                 | Command::StopDesktopHost
                 | Command::GetDesktopHostStatus
+                | Command::StopDock
+                | Command::GetDockStatus
                 | Command::ShutdownEngine => assert!(response.is_ok(), "{command} should succeed"),
                 _ => assert!(!response.is_ok(), "{command} should be refused"),
             }
@@ -917,11 +1030,10 @@ mod tests {
         let engine = Engine::new();
         engine.start().expect("start");
         let desktop = Arc::new(DesktopService::new());
+        let audio = Arc::new(AudioService::new());
+        let dock = Arc::new(DockService::new());
         let (response, _) = handle(
-            &engine,
-            &Arc::new(AudioService::new()),
-            None,
-            &desktop,
+            &group(&engine, &audio, &desktop, &dock),
             Command::GetEngineStatus,
             None,
             1,
@@ -937,11 +1049,10 @@ mod tests {
     fn capabilities_report_what_exists_and_what_does_not() {
         let engine = Engine::new();
         let desktop = Arc::new(DesktopService::new());
+        let audio = Arc::new(AudioService::new());
+        let dock = Arc::new(DockService::new());
         let (response, _) = handle(
-            &engine,
-            &Arc::new(AudioService::new()),
-            None,
-            &desktop,
+            &group(&engine, &audio, &desktop, &dock),
             Command::GetPlatformCapabilities,
             None,
             2,
@@ -961,11 +1072,10 @@ mod tests {
     fn deferred_commands_name_their_gate() {
         let engine = Engine::new();
         let desktop = Arc::new(DesktopService::new());
+        let audio = Arc::new(AudioService::new());
+        let dock = Arc::new(DockService::new());
         let (response, _) = handle(
-            &engine,
-            &Arc::new(AudioService::new()),
-            None,
-            &desktop,
+            &group(&engine, &audio, &desktop, &dock),
             Command::GetAudioSources,
             None,
             3,

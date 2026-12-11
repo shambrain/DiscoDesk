@@ -7,6 +7,7 @@ members = [
     "crates/dd-audio",
     "crates/dd-analysis",
     "crates/dd-core",
+    "crates/dd-dock",
     "crates/dd-platform",
     "crates/dd-diagnostics",
     "crates/dd-dsp",
@@ -112,6 +113,7 @@ tauri-build = { version = "2.7.6" }
 dd-audio = { path = "crates/dd-audio", version = "0.1.0" }
 dd-analysis = { path = "crates/dd-analysis", version = "0.1.0" }
 dd-core = { path = "crates/dd-core", version = "0.1.0" }
+dd-dock = { path = "crates/dd-dock", version = "0.1.0" }
 dd-diagnostics = { path = "crates/dd-diagnostics", version = "0.1.0" }
 dd-dsp = { path = "crates/dd-dsp", version = "0.1.0" }
 dd-ipc = { path = "crates/dd-ipc", version = "0.1.0" }

@@ -1,6 +1,6 @@
 # DiscoDesk implementation state
 
-**Last updated:** 2026-11-29
+**Last updated:** 2026-12-11
 **Status:** Gates 0-3 **met**. Gate 1 (audio capture + deterministic DSP + telemetry) and
 Gate 2 (wallpaper discovery, analysis + cache, wgpu renderer, Studio preview) are
 **implemented and measured on real hardware**; see §8 and §9. Gate 3 hosts the desktop
@@ -683,8 +683,8 @@ the Explorer-shutdown overwrite are recorded in `docs/GATE3_RESULTS.md` §6.
 
 ## 11. Phase 4 — native audio visualizers
 
-**Status: renderer, settings, IPC and diagnostic CLI implemented and tested; the Studio
-panel is the next step in this phase.** Specification:
+**Status: renderer, settings, IPC, diagnostic CLI and the Studio panel implemented and
+tested.** Specification:
 `docs/AUDIO_VISUALIZER_SPEC.md`.
 
 ### 11.1 What exists
@@ -715,7 +715,9 @@ panel is the next step in this phase.** Specification:
 
 ### 11.3 Not done in this step
 
-- **DiscoDock consumer.** Phase 5.
+- **DiscoDock consumer.** Phase 5: the dock now renders this visualizer
+  (`docs/DISCODOCK_SPEC.md`); its transport controls and now-playing metadata are not
+  implemented.
 - **Real stereo channels.** The DSP analyses the mono mix; `Stereo Scope` and `Phase Scope`
   say so in the spec and draw one honest trace.
 - **Album-art palette mode.** Accepted by the settings, not yet sourced (now-playing work).
@@ -723,3 +725,44 @@ panel is the next step in this phase.** Specification:
   editor is Phase 6 Studio work.
 - **Settings persistence.** The panel holds its choice for the session; saving presets is
   Phase 6 (versioned settings and migrations).
+
+---
+
+## 12. Phase 5 — DiscoDock
+
+**Status: the dock window, its renderer, settings persistence, IPC and the Studio panel are
+implemented, unit-tested and verified on this machine; media metadata and transport controls
+are not implemented.** Specification: `docs/DISCODOCK_SPEC.md`.
+
+### 12.1 What exists
+
+| Path | Contents | Evidence |
+|---|---|---|
+| `crates/dd-dock` | `DockSettings`, pure `DockLayout`, versioned atomic `DockStore` | 21 tests |
+| `crates/dd-platform/src/dock_window.rs` | Topmost `WS_EX_NOACTIVATE` popup, rounded region, message pump | `dock_probe` example places it |
+| `crates/dd-renderer/src/dock.rs` | Chrome + visualizer composite on one swap chain | 56 crate tests, both shaders naga-validated |
+| `apps/discodesk-engine/src/dock.rs` | `DockService`: owning thread, status snapshot, work-area polling, recovery | 4 tests + live run |
+| IPC | `StartDock`, `StopDock`, `GetDockStatus`, `SetDockSettings` | dispatcher test over `Command::all()` |
+| `discodesk-telemetry --dock-*` | diagnostic client for every dock command | used for every measurement below |
+| Studio `DockPanel` | start/stop, edge, style, "open with the engine", status | 78 frontend tests; captured |
+
+### 12.2 Measured on this machine
+
+- Placement: `x=1440, top=1283, 560×92` on 3440×1440 with a 51 px taskbar — centred on the
+  **work area**, not the monitor, so it clears the taskbar.
+- `frames=219`, `occluded=0`, `frameMicros≈15 496` over 4 s at a 60 Hz FIFO swap chain.
+- The window is topmost, visible, not DWM-cloaked, and is the window `WindowFromPoint`
+  returns at its centre.
+- Live system audio drives the band: `%TEMP%\discodesk-gate3-audio-desktop\dock-crop-final.png`.
+- A synthetic-spectrum probe drives the band without audio:
+  `cargo run -p dd-renderer --example dock_surface_probe`.
+
+### 12.3 Not done in this phase
+
+- **Media metadata and transport controls.** No now-playing, album art, seek or play/pause.
+  The window answers `HTTRANSPARENT` until those exist.
+- **Multi-monitor placement.** `monitorId` is stored; the dock always anchors to the primary
+  monitor's work area.
+- **Offsets, scale and `autoHide` UI.** Validated and persisted, no controls.
+- **Occlusion recovery footage.** `occluded` stayed 0 in every run, so a real occluding
+  window has not exercised that path.

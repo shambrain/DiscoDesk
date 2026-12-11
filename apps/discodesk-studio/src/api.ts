@@ -79,6 +79,26 @@ export async function fetchDesktopHostStatus(): Promise<unknown> {
   return invoke<unknown>('desktop_host_status');
 }
 
+/** Asks the Rust side for the dock status, position and settings. */
+export async function fetchDockStatus(): Promise<unknown> {
+  return invoke<unknown>('dock_status');
+}
+
+/** Asks the engine to show the native dock. */
+export async function startDock(): Promise<unknown> {
+  return invoke<unknown>('start_dock');
+}
+
+/** Asks the engine to hide the native dock. */
+export async function stopDock(): Promise<unknown> {
+  return invoke<unknown>('stop_dock');
+}
+
+/** Sends the complete dock settings object to the engine and persists it. */
+export async function saveDockSettings(settings: Record<string, unknown>): Promise<unknown> {
+  return invoke<unknown>('set_dock_settings', { settings });
+}
+
 /** Asks the Rust side for the endpoint it is using (diagnostics only). */
 export async function fetchEndpoint(): Promise<string> {
   return invoke<string>('engine_endpoint');

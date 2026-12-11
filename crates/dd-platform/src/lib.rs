@@ -1,8 +1,8 @@
 //! DiscoDesk platform adapters.
 //!
-//! Gate 2 adds read-only desktop wallpaper discovery here. Desktop *hosting*
-//! (placing a renderer surface behind the icons) is Gate 3 and is deliberately
-//! absent: a module that cannot do its job must not exist as a stub.
+//! Windows desktop wallpaper discovery, the Gate 3 wallpaper host and the native
+//! DiscoDock window live here. Each module fails rather than pretending: a host that
+//! cannot attach reports it, and a dock that cannot be created returns a message.
 
 #![warn(missing_docs)]
 #![deny(unsafe_op_in_unsafe_fn)]
@@ -11,6 +11,9 @@ pub mod wallpaper;
 
 #[cfg(windows)]
 pub mod desktop_host;
+
+#[cfg(windows)]
+pub mod dock_window;
 
 #[cfg(windows)]
 mod windows;

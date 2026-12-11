@@ -450,6 +450,54 @@ impl<C: Connector> EngineClient<C> {
         self.request_result(Command::GetDesktopHostStatus, None)
     }
 
+    /// Shows the native dock.
+    ///
+    /// # Errors
+    ///
+    /// Returns the transport or protocol error from the exchange. A dock that could not
+    /// place its window is still a successful command: the status says why.
+    pub fn start_dock(&self) -> Result<serde_json::Value, IpcError> {
+        self.request_result(Command::StartDock, None)
+    }
+
+    /// Hides the native dock.
+    ///
+    /// # Errors
+    ///
+    /// Returns the transport or protocol error from the exchange.
+    pub fn stop_dock(&self) -> Result<serde_json::Value, IpcError> {
+        self.request_result(Command::StopDock, None)
+    }
+
+    /// Dock position, frames and settings.
+    ///
+    /// # Errors
+    ///
+    /// Returns the transport or protocol error from the exchange.
+    pub fn dock_status(&self) -> Result<serde_json::Value, IpcError> {
+        self.request_result(Command::GetDockStatus, None)
+    }
+
+    /// Replaces the dock settings and persists them.
+    ///
+    /// # Errors
+    ///
+    /// Returns the transport or protocol error from the exchange, including a settings
+    /// object the engine rejects.
+    pub fn set_dock_settings(
+        &self,
+        settings: serde_json::Value,
+    ) -> Result<serde_json::Value, IpcError> {
+        let payload = dd_ipc::SetDockSettingsPayload { settings };
+        payload.validate()?;
+        self.request_result(
+            Command::SetDockSettings,
+            Some(serde_json::to_value(&payload).map_err(|err| {
+                IpcError::MalformedPayload(format!("could not encode the dock settings: {err}"))
+            })?),
+        )
+    }
+
     /// Asks the engine for its status and classifies the outcome.
     #[must_use]
     pub fn status(&self) -> EngineView {

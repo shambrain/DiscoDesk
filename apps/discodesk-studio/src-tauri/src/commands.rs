@@ -254,6 +254,64 @@ pub async fn desktop_host_status(
     .await
 }
 
+/// Shows the native dock.
+///
+/// # Errors
+///
+/// Returns an error string when the exchange fails. A dock that could not place its
+/// window is still a successful command: the status says why.
+#[tauri::command]
+pub async fn start_dock(state: State<'_, StudioState>) -> Result<serde_json::Value, String> {
+    blocking(&state, |client| {
+        client.start_dock().map_err(|err| err.to_string())
+    })
+    .await
+}
+
+/// Hides the native dock.
+///
+/// # Errors
+///
+/// Returns an error string when the exchange fails.
+#[tauri::command]
+pub async fn stop_dock(state: State<'_, StudioState>) -> Result<serde_json::Value, String> {
+    blocking(&state, |client| {
+        client.stop_dock().map_err(|err| err.to_string())
+    })
+    .await
+}
+
+/// Dock status.
+///
+/// # Errors
+///
+/// Returns an error string when the exchange fails.
+#[tauri::command]
+pub async fn dock_status(state: State<'_, StudioState>) -> Result<serde_json::Value, String> {
+    blocking(&state, |client| {
+        client.dock_status().map_err(|err| err.to_string())
+    })
+    .await
+}
+
+/// Replaces the dock settings and persists them.
+///
+/// # Errors
+///
+/// Returns an error string when the exchange fails or the engine rejects the settings.
+#[tauri::command]
+pub async fn set_dock_settings(
+    state: State<'_, StudioState>,
+    settings: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    blocking(&state, move |client| {
+        client
+            .set_dock_settings(settings)
+            .map_err(|err| err.to_string())
+    })
+    .await
+}
+
 /// Returns the endpoint the Studio is configured to use, for diagnostics.
 #[tauri::command]
 #[must_use]
@@ -261,7 +319,7 @@ pub fn engine_endpoint(state: State<'_, StudioState>) -> String {
     state.client.endpoint()
 }
 
-/// Drops the current connection without affecting the engine.
+/// Releases this client's engine connection without affecting the engine.
 ///
 /// The engine keeps running; only this client's pipe handle is released. This
 /// exists so the frontend can release the handle when the window closes

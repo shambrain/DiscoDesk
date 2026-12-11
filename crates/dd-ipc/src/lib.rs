@@ -43,6 +43,6 @@ pub use frame::{Frame, MAX_FRAME_BYTES};
 pub use protocol::{
     AudioSourceMode, Command, ErrorPayload, FrameRateCap, GetPreviewFramePayload,
     GetVisualizerFramePayload, PROTOCOL_VERSION, RenderQuality, RequestEnvelope, ResponseEnvelope,
-    SelectWallpaperPayload, SetRenderSettingsPayload,
+    SelectWallpaperPayload, SetDockSettingsPayload, SetRenderSettingsPayload,
 };
 pub use transport::{Listener, Transport, connect, listener};

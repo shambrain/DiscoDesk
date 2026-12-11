@@ -146,6 +146,18 @@ impl MonitorRect {
 /// the process and a 4K display reports as 1080p.
 #[must_use]
 pub fn primary_monitor_rect() -> Option<MonitorRect> {
+    monitor_rect_of(false)
+}
+
+/// The primary monitor's **work area**, i.e. its rectangle minus the taskbar.
+///
+/// The dock anchors to the work area, so it sits above the taskbar instead of under it.
+#[must_use]
+pub fn primary_monitor_work_area() -> Option<MonitorRect> {
+    monitor_rect_of(true)
+}
+
+fn monitor_rect_of(work_area: bool) -> Option<MonitorRect> {
     // SAFETY: `MonitorFromWindow(None)` with MONITOR_DEFAULTTONEAREST is the
     // documented way to obtain "the monitor nearest the origin" when there is no
     // window; the returned HMONITOR is only used for the following query.
@@ -158,11 +170,16 @@ pub fn primary_monitor_rect() -> Option<MonitorRect> {
         if !GetMonitorInfoW(monitor, &mut info).as_bool() {
             return None;
         }
+        let rect = if work_area {
+            info.rcWork
+        } else {
+            info.rcMonitor
+        };
         Some(MonitorRect {
-            left: info.rcMonitor.left,
-            top: info.rcMonitor.top,
-            width: (info.rcMonitor.right - info.rcMonitor.left).max(0) as u32,
-            height: (info.rcMonitor.bottom - info.rcMonitor.top).max(0) as u32,
+            left: rect.left,
+            top: rect.top,
+            width: (rect.right - rect.left).max(0) as u32,
+            height: (rect.bottom - rect.top).max(0) as u32,
         })
     }
 }

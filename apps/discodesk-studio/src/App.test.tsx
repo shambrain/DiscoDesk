@@ -17,6 +17,10 @@ vi.mock('./api', () => ({
   startDesktopHost: vi.fn(),
   stopDesktopHost: vi.fn(),
   fetchDesktopHostStatus: vi.fn(),
+  fetchDockStatus: vi.fn(),
+  startDock: vi.fn(),
+  stopDock: vi.fn(),
+  saveDockSettings: vi.fn(),
 }));
 
 import App from './App';
@@ -36,6 +40,10 @@ import {
   startDesktopHost,
   stopDesktopHost,
   fetchDesktopHostStatus,
+  fetchDockStatus,
+  startDock,
+  stopDock,
+  saveDockSettings,
 } from './api';
 
 const mockedStatus = vi.mocked(fetchEngineStatus);
@@ -53,6 +61,10 @@ const mockedSaveSettings = vi.mocked(saveRenderSettings);
 const mockedHostStatus = vi.mocked(fetchDesktopHostStatus);
 const mockedHostStart = vi.mocked(startDesktopHost);
 const mockedHostStop = vi.mocked(stopDesktopHost);
+const mockedDockStatus = vi.mocked(fetchDockStatus);
+const mockedDockStart = vi.mocked(startDock);
+const mockedDockStop = vi.mocked(stopDock);
+const mockedDockSave = vi.mocked(saveDockSettings);
 
 const audioPayload = {
   engineState: 'AudioActive',
@@ -164,6 +176,40 @@ const previewPayload = {
   reused: false,
 };
 
+const dockSettings = {
+  enabledOnStart: false,
+  edge: 'bottom',
+  monitorId: null,
+  width: 560,
+  height: 92,
+  scale: 1,
+  offsetX: 0,
+  offsetY: 0,
+  margin: 14,
+  cornerRadius: 24,
+  opacity: 0.94,
+  accent: [0.03, 0.85, 0.91],
+  showVisualizer: true,
+  autoHide: false,
+  visualizer: { style: 'classic-bars' },
+};
+
+const dockPayload = {
+  running: true,
+  x: 1440,
+  top: 1283,
+  width: 560,
+  height: 92,
+  frames: 219,
+  occluded: 0,
+  uptimeMs: 5200,
+  frameMicros: 15496,
+  adapter: { name: 'Dock test adapter' },
+  error: null,
+  events: ['dock starting', 'dock window created'],
+  settings: dockSettings,
+};
+
 beforeEach(() => {
   mockedStatus.mockReset();
   mockedAudio.mockReset();
@@ -200,6 +246,14 @@ beforeEach(() => {
   mockedSaveSettings.mockResolvedValue(renderPayload);
   mockedEndpoint.mockResolvedValue(String.raw`\\.\pipe\discodesk-engine-test`);
   mockedDisconnect.mockResolvedValue(undefined);
+  mockedDockStatus.mockReset();
+  mockedDockStart.mockReset();
+  mockedDockStop.mockReset();
+  mockedDockSave.mockReset();
+  mockedDockStatus.mockResolvedValue(dockPayload);
+  mockedDockStart.mockResolvedValue(dockPayload);
+  mockedDockStop.mockResolvedValue({ ...dockPayload, running: false, frames: 0, width: 0, height: 0 });
+  mockedDockSave.mockResolvedValue(dockPayload);
 });
 
 afterEach(() => {
@@ -367,5 +421,16 @@ describe('App', () => {
     });
     const settings = mockedSaveSettings.mock.calls.at(-1)?.[0];
     expect(settings?.reducedMotion).toBe(true);
+  });
+
+  it('reports the dock the engine placed, frames included', async () => {
+    mockedStatus.mockResolvedValue(connectedPayload);
+
+    render(<App />);
+
+    expect(await screen.findByText(/1440,1283/)).toBeInTheDocument();
+    expect(screen.getByText(/219/)).toBeInTheDocument();
+    // The panel must not claim visibility: the engine cannot prove it.
+    expect(screen.getByText(/only a screen capture/i)).toBeInTheDocument();
   });
 });
