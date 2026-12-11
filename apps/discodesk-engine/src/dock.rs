@@ -251,6 +251,9 @@ impl DockService {
             shared.status.frames = 0;
             shared.status.width = 0;
             shared.status.height = 0;
+            // A stopped dock has no uptime; leaving the start instant behind would make the
+            // status report a clock that keeps running.
+            shared.started = None;
             shared.event("dock stopped");
         }
         Ok(())
