@@ -23,7 +23,7 @@ use std::time::Instant;
 use dd_analysis::{AnalysisError, DepthEstimator, DepthSource, MapPlane};
 
 use crate::error::InferenceError;
-use crate::provider::{Provider, candidates};
+use crate::provider::Provider;
 
 /// The square input the pinned export expects.
 pub const INPUT_SIDE: u32 = 518;
@@ -72,24 +72,7 @@ impl DepthAnything {
         model_version: &str,
     ) -> Result<Self, InferenceError> {
         let environment = crate::environment()?;
-        let mut builder = ort::session::Session::builder(environment)
-            .map_err(|err| InferenceError::SessionConfig(err.to_string()))?;
-        if provider == Provider::DirectMl {
-            if !crate::provider::directml_compiled() {
-                return Err(InferenceError::Environment(
-                    "DirectML was requested but this build has no directml feature".to_owned(),
-                ));
-            }
-            builder = builder
-                .with_execution_providers([ort::ep::DirectML::default().build().error_on_failure()])
-                .map_err(|err| InferenceError::SessionConfig(err.to_string()))?;
-        }
-        let session = builder
-            .commit_from_file(model)
-            .map_err(|source| InferenceError::Load {
-                path: model.display().to_string(),
-                source,
-            })?;
+        let session = crate::open_session(environment, model, provider)?;
         if session.inputs().len() != 1 {
             return Err(InferenceError::Interface(format!(
                 "expected one input, found {}",
@@ -116,16 +99,7 @@ impl DepthAnything {
     ///
     /// Returns the last failure when no provider could create a session.
     pub fn open_best(model: &Path, model_version: &str) -> Result<Self, InferenceError> {
-        let mut last: Option<InferenceError> = None;
-        for provider in candidates() {
-            match Self::open(model, provider, model_version) {
-                Ok(session) => return Ok(session),
-                Err(err) => last = Some(err),
-            }
-        }
-        Err(last.unwrap_or_else(|| {
-            InferenceError::Environment("no execution provider is available".to_owned())
-        }))
+        crate::open_best(|provider| Self::open(model, provider, model_version))
     }
 
     /// The provider the session was created with.

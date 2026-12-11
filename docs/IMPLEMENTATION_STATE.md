@@ -815,12 +815,21 @@ scene integration, Studio surfaces and desktop validation have not started.** Bi
   directory returns `method: heuristic` with no warnings and no failure.
 - The depth plane was inspected: the reference car wallpaper produces a coherent map (car
   nearer than the garage), written as `%TEMP%\discodesk-gate3-audio-desktop\depth-map-gpu.png`.
+- **Segmentation probes implemented and measured.** SlimSAM-77 automatic proposals (100 point
+  prompts) on the reference 5120x2880 wallpaper: 12 kept masks in 587 ms warm on DirectML
+  (encoder 174 ms, batched decoder 364 ms), with the car, a wheel, a door, the ceiling band, the
+  floor and columns segmented in the inspected overlay. EfficientSAM-Ti was measured on the
+  same image and rejected: its split export needed one decoder call per prompt (674-787 ms),
+  and three coordinate conventions produced 0-2 degenerate proposals instead of masks that
+  follow the prompt. Segmentation is not yet behind the analysis pipeline seam.
 
 ### 13.3 Not done
 
 - No engine or Studio wiring: no download UI, no first-run acquisition, no progress display,
   no remove/update/rollback flow.
-- No segmentation, masks, scene representation, lighting, motion mapping or desktop validation.
+- No scene representation yet: the proposal adapter is not wired into `dd-analysis`, masks are
+  not cached, labelled as objects, ordered by depth or shown in the Studio.
+- No lighting intelligence, motion mapping or desktop validation for the AI path.
 - No user-visible provider or analysis-quality control; the model is used when installed.
 - `meta.warnings` is carried over IPC and rendered by the Studio, but no model failure has been
   exercised through the engine yet (only through pipeline tests).

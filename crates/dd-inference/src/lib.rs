@@ -16,15 +16,64 @@
 pub mod depth;
 pub mod error;
 pub mod provider;
+pub mod segment;
 
 pub use depth::{DepthAnything, INPUT_SIDE};
 pub use error::InferenceError;
 pub use provider::{Provider, candidates, directml_compiled};
+pub use segment::{EfficientSam, MASK_SIDE, Proposal, Proposals, SAM_INPUT_SIDE, SlimSam};
 
 use std::sync::{Arc, Mutex, OnceLock};
 
 /// One logger callback: `(level, category, id, code location, message)`.
 pub type LogSink = Arc<Mutex<Vec<String>>>;
+
+/// Opens one ONNX session with the requested provider.
+///
+/// DirectML is registered with `error_on_failure`: the `ort` default is to log a failed
+/// provider and continue on CPU, which would silently turn a GPU request into a slow CPU
+/// session.
+pub(crate) fn open_session(
+    environment: &'static ort::environment::Environment,
+    path: &std::path::Path,
+    provider: Provider,
+) -> Result<ort::session::Session, InferenceError> {
+    if provider == Provider::DirectMl && !directml_compiled() {
+        return Err(InferenceError::Environment(
+            "DirectML was requested but this build has no directml feature".to_owned(),
+        ));
+    }
+    let mut builder = ort::session::Session::builder(environment)
+        .map_err(|err| InferenceError::SessionConfig(err.to_string()))?;
+    #[cfg(feature = "directml")]
+    if provider == Provider::DirectMl {
+        builder = builder
+            .with_execution_providers([ort::ep::DirectML::default().build().error_on_failure()])
+            .map_err(|err| InferenceError::SessionConfig(err.to_string()))?;
+    }
+    builder
+        .commit_from_file(path)
+        .map_err(|source| InferenceError::Load {
+            path: path.display().to_string(),
+            source,
+        })
+}
+
+/// Tries each provider in order, returning the last error when none succeeds.
+pub(crate) fn open_best<T>(
+    mut open: impl FnMut(Provider) -> Result<T, InferenceError>,
+) -> Result<T, InferenceError> {
+    let mut last: Option<InferenceError> = None;
+    for candidate in candidates() {
+        match open(candidate) {
+            Ok(value) => return Ok(value),
+            Err(err) => last = Some(err),
+        }
+    }
+    Err(last.unwrap_or_else(|| {
+        InferenceError::Environment("no execution provider is available".to_owned())
+    }))
+}
 
 static ENVIRONMENT: OnceLock<Result<ort::environment::Environment, String>> = OnceLock::new();
 

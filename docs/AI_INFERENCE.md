@@ -109,7 +109,38 @@ garage).
 - A build-time download of ONNX Runtime remains (from the pinned pyke CDN artefact). A release
   pipeline must either allow that download with the recorded hash or vendor the artefact.
 
-## 7. Not done
+## 7. Segmentation: SlimSAM-77 measured against EfficientSAM-Ti
+
+`dd_inference::SlimSam` and `dd_inference::EfficientSam` both implement automatic proposals
+from a 10x10 point grid (100 prompts), share the 1024 letterbox/normalisation, and return
+filtered masks with a predicted IoU, area and box. Filtering rejects low IoU (<0.55), tiny or
+full-frame masks, dedupes above 0.6 mask IoU and caps at 12 proposals. Area and overlap are
+measured on the 256x256 decoder mask, so the filter cost does not scale with wallpaper
+resolution.
+
+Measured on the reference machine (5120x2880 car wallpaper, DirectML):
+
+| | SlimSAM-77 | EfficientSAM-Ti |
+|---|---|---|
+| Session load | 599-652 ms | 507-697 ms |
+| Warm total | **587 ms** (encoder 174, decoder 364, filter ~49) | 867-931 ms (encoder 180, decoder 674-787) |
+| Decoder batching | many prompts per call (`point_batch_size`) | one prompt set per call, 100 calls |
+| Proposals kept | **12** | 0-2 usable, depending on coordinate convention |
+| Visual result | car, wheel, door, ceiling, floor and pillars segmented | degenerate full-width slivers |
+
+Three coordinate conventions were tried for EfficientSAM's `batched_point_coords` (padded
+1024 pixels, normalised 0..1, unpadded resized pixels); none produced masks that follow the
+prompt, and the best-IoU mask is often an all-negative "nothing here" mask. The split export's
+prompt path is therefore not usable with the documented interface, and SlimSAM stays the
+default. This is a measured rejection, not a preference; an EfficientSAM export with a working
+prompt path is welcome to be re-tested.
+
+Mask quality has no ground truth here: the proposal overlay
+(`%TEMP%\discodesk-gate3-audio-desktop\slimsam-supra.png`) was inspected visually and the
+segmentation is coherent (the car's body, a wheel, a door, the ceiling band, the floor and
+columns). That is evidence of plausibility, not an IoU score against annotations.
+
+## 8. Not done
 
 - Segmentation (SlimSAM/EfficientSAM), masks, scene layers, lighting intelligence.
 - A user-visible provider/quality setting; today the model is used when installed.
