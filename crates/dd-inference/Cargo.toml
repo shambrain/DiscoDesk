@@ -1,0 +1,28 @@
+[package]
+name = "dd-inference"
+description = "DiscoDesk local inference adapters (ONNX Runtime): provider discovery, depth estimation."
+publish = false
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+# DirectML is a Windows-only execution provider; the engine enables this on Windows
+# and every other platform uses the CPU provider.
+default = []
+directml = ["ort/directml"]
+
+[dependencies]
+dd-analysis = { workspace = true }
+thiserror = { workspace = true }
+ort = { version = "=2.0.0-rc.15", features = ["download-binaries"] }
+
+[dev-dependencies]
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"] }
+serde_json = { workspace = true }

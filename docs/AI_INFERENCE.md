@@ -1,0 +1,119 @@
+# AI inference: ONNX Runtime, providers and the depth adapter
+
+**Status:** Depth Anything V2 Small is implemented, measured and wired into the engine's
+analysis pipeline. Segmentation, the scene representation and the Studio AI workspace are
+not. Everything below was measured on the reference machine on 2026-12-11.
+
+Specification: `docs/amendments/2026-12-11_AI_WALLPAPER_INTELLIGENCE.md`. Assets:
+`docs/AI_MODEL_REGISTRY.md`. Model facts: `docs/research/AI_WALLPAPER_MODEL_EVALUATION.md`.
+
+---
+
+## 1. Runtime
+
+| Fact | Value |
+|---|---|
+| Binding | `ort` 2.0.0-rc.15, pinned exactly, `default-features = false`, features `std`, `download-binaries`, `copy-dylibs` |
+| Runtime | ONNX Runtime 1.31.0, downloaded by `ort-sys` at build time from the pinned CDN artefact with a SHA-256 in `dist.tsv` |
+| Windows provider | DirectML (`ort/directml`, static ORT build plus `DirectML.dll`) |
+| Fallback | CPU execution provider, always available |
+| Environment | one per process (`ort::init`); `dd-inference` owns it and initialises it once |
+
+`dd-inference` is the only crate that links ONNX Runtime. It does not download models; it
+consumes a verified file from `dd-models`. No inference runs in the render loop or the audio
+callback.
+
+## 2. Provider selection and the two traps
+
+`Provider::candidates()` lists DirectML on Windows builds with the feature, then CPU.
+`DepthAnything::open_best` tries them in order. Two behaviours had to be handled explicitly:
+
+1. **`ort` fails silently by default.** An execution provider whose registration fails is
+   logged and skipped, and the session quietly runs on CPU. `dd-inference` builds every
+   DirectML dispatch with `.error_on_failure()`, so a provider that cannot attach is an error
+   the engine logs and falls back from *knowingly*, not a silent CPU session.
+2. **`DirectML.dll` must be next to the executable.** `copy-dylibs` places it in
+   `target/<profile>`, which is where the engine and Studio binaries live, but not in
+   `target/<profile>/examples`. Without the DLL the DirectML provider fails with
+   `887A0004` (DXGI feature level unsupported), which reads like a GPU problem rather than a
+   missing file. The diagnostic probe copies it beside its own exe.
+
+ONNX Runtime's own log is the only trustworthy placement evidence. With the DLL present and
+`error_on_failure`, the runtime reports:
+
+```
+Node(s) placed on [DmlExecutionProvider]. Number of nodes: 433
+Node(s) placed on [CPUExecutionProvider]. Number of nodes: 57
+```
+
+433 of 490 nodes on DirectML; the remainder are shape/resize nodes ORT assigns to CPU. A
+session that merely *loads* proves nothing, which is why the probe records this line.
+
+## 3. The depth adapter
+
+`dd_inference::DepthAnything` implements `dd_analysis::DepthEstimator`:
+
+- **Preprocessing**: fit into 518x518 preserving aspect ratio, replicate edge pixels into the
+  bar (a 21:9 wallpaper is letterboxed, not squashed), rescale 1/255, mean
+  `[0.485, 0.456, 0.406]`, std `[0.229, 0.224, 0.225]`, NCHW.
+- **Output**: `predicted_depth` is relative inverse depth. The valid rectangle is cropped,
+  normalised per image to 0..=255 (255 = nearer) and bilinearly resampled onto the analysis
+  grid. It is never reported as metric distance and carries no object identity.
+- **Identity**: `model_id = depth-anything-v2-small`, `model_version` = the manifest revision
+  (`4472b736...`), so the analysis cache key changes with the checkpoint.
+- **Trust**: the adapter reports 78; the pipeline combines that with image terms and allows a
+  model result up to 92 (the heuristic keeps its 65 cap).
+- **Failure**: any error becomes an `AnalysisError`, which the pipeline turns into the
+  heuristic plane plus `meta.warnings` naming the model.
+
+## 4. Measurements
+
+Reference machine: Windows 10 Pro 19045.7846, Ryzen 5 7600X, RX 6700 XT (DX12), 64 GB.
+
+| Measurement | DirectML | CPU |
+|---|---|---|
+| Session load in the engine (cold start) | **423 ms** | - |
+| Warm inference, map-sized input (320x180 → 518x518) | **56.1 ms mean** (min 52.1, max 61.1, n=10) | 249.7 ms mean (min 232.9, max 279.8, n=10) |
+| Warm inference, 420x448 input | 67.5 ms (n=2) | ~306 ms |
+| First inference after load | 172 ms | 252 ms |
+| Full analysis of a 5120x2880 JPEG (`analysisMicros`) | **85.3 ms** | 15.2 ms (heuristic, no model) |
+| Output range on the reference wallpaper | 0..=255, mean 71.5 | identical mean 71.5 |
+
+The full-analysis figure includes `build_maps` (~15 ms) and the adapter; the inference share is
+the ~56 ms above. Both providers produced the same depth plane statistics for the same image,
+which is the expected fp32 behaviour; the plane was also inspected visually
+(`%TEMP%\discodesk-gate3-audio-desktop\depth-map-gpu.png`: the car is clearly nearer than the
+garage).
+
+## 5. Engine integration
+
+- `RenderService::new` opens the depth model when it is installed in the model store and the
+  file is present at the pinned revision; otherwise analysis stays heuristic. The adapter is
+  shared with the analysis worker, so a job does not reload the graph.
+- The startup log records `depth model ready provider=DirectMLExecutionProvider
+  model=depth-anything-v2-small loaded_ms=423`.
+- A live engine analysis of the reference wallpaper reports `method: model`,
+  `depth.source: model`, `modelId: depth-anything-v2-small`, `confidence: 92`, no warnings.
+- With the model directory moved away, the same flow reports `method: heuristic`,
+  `heuristic-luminance-v1`, no warnings, and stays fast. Removing the model is a supported
+  state, not an error.
+- Unit tests skip model loading (`cfg!(test)`), so the test suite never needs a 95 MiB model,
+  a GPU or the DirectML runtime; the model path is covered by the probe and the live run.
+
+## 6. Distribution consequences
+
+- The engine binary now links ONNX Runtime statically (the release exe grows substantially)
+  and needs `DirectML.dll` beside it for the GPU provider. The installer/package must ship
+  that file; without it the adapter falls back to CPU with a logged reason.
+- `cargo deny` covers the new crates; `third-party notices` were regenerated.
+- A build-time download of ONNX Runtime remains (from the pinned pyke CDN artefact). A release
+  pipeline must either allow that download with the recorded hash or vendor the artefact.
+
+## 7. Not done
+
+- Segmentation (SlimSAM/EfficientSAM), masks, scene layers, lighting intelligence.
+- A user-visible provider/quality setting; today the model is used when installed.
+- Model download UI and first-run acquisition (the local model was installed by copying the
+  verified download, not by a silent network fetch inside the app).
+- Studio visualisation of the depth map or the provider.
+- Any desktop-host audio-reactive acceptance for the AI path.

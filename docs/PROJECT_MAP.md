@@ -21,6 +21,7 @@ Use this map to navigate without loading the entire architecture and research co
 - docs/research/AI_WALLPAPER_MODEL_EVALUATION.md - model candidates, verified licences, pinned revisions and what is not yet measured.
 - docs/AI_MODEL_REGISTRY.md - model manifest schema, on-disk layout, acquisition guarantees and Gate AI-1 evidence.
 - docs/AI_MODEL_LICENSING.md - code-vs-weight licences, attribution, rejected models (FastSAM AGPL, MobileSAM unpinned) and the review procedure.
+- docs/AI_INFERENCE.md - ONNX Runtime, DirectML provider traps, the depth adapter and the measured timings.
 - docs/research/DCOMP_HOSTING_SPIKE.md - DirectComposition verdict: E_ACCESSDENIED on the shell window.
 - docs/PLATFORM_SUPPORT.md - measured host baseline and per-platform capability status.
 - docs/BRAND.md - app icon source, palette tokens, theme rules and visualizer colours.
@@ -38,7 +39,8 @@ Use this map to navigate without loading the entire architecture and research co
 | `crates/dd-analysis` | Guarded decode, deterministic visual maps, versioned analysis cache | Implemented, tested |
 | `crates/dd-renderer` | Offscreen wgpu renderer, WGSL shaders, motion budget, audio mapping, sixteen visualizer styles, dock chrome + composite | Implemented, tested |
 | `crates/dd-dock` | Dock settings, pure layout, atomic versioned persistence | Implemented, tested |
-| `crates/dd-models` | Pinned model manifest, SHA-256 verification, resumable atomic acquisition | Implemented, tested; not yet wired |
+| `crates/dd-models` | Pinned model manifest, SHA-256 verification, resumable atomic acquisition | Implemented, tested; wired into the engine's model lookup |
+| `crates/dd-inference` | ONNX Runtime, provider selection and the Depth Anything V2 Small adapter | Implemented, tested, measured on GPU and CPU |
 | `apps/discodesk-engine` | Background engine binary: IPC server, audio ownership, wallpaper pipeline, renderer | Implemented, tested |
 | `apps/discodesk-telemetry` | Telemetry CLI over IPC | Implemented, tested |
 | `apps/discodesk-studio/src-tauri` | Tauri v2 shell, `EngineClient`, fifteen IPC commands, `--probe` mode | Implemented, tested |

@@ -23,13 +23,15 @@
 //! before a desktop host exists.
 
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 #[cfg(test)]
 use std::time::Duration;
 use std::time::Instant;
 
-use dd_analysis::{AnalysisPipeline, AnalysisResult, AnalysisSettings, CacheMode, CacheStatus};
+use dd_analysis::{
+    AnalysisPipeline, AnalysisResult, AnalysisSettings, CacheMode, CacheStatus, DepthEstimator,
+};
 use dd_ipc::{RenderQuality, SetRenderSettingsPayload};
 use dd_platform::{WallpaperSnapshot, default_source};
 use dd_renderer::{
@@ -177,6 +179,9 @@ struct Inner {
 /// The engine's wallpaper and rendering service.
 pub struct RenderService {
     pipeline: AnalysisPipeline,
+    /// The depth model, when one is installed and could be opened. Shared with analysis
+    /// workers so a fresh pipeline uses the same session instead of reloading the graph.
+    depth: Option<Arc<dd_inference::DepthAnything>>,
     inner: Mutex<Inner>,
     job: Mutex<Option<AnalysisJob>>,
 }
@@ -197,10 +202,17 @@ impl RenderService {
     ///
     /// Returns a message when the analysis cache cannot be opened.
     pub fn new(settings: RenderSettings) -> Result<Self, String> {
-        let pipeline = AnalysisPipeline::open_default(AnalysisSettings::default())
+        let depth = open_depth_model();
+        let mut pipeline = AnalysisPipeline::open_default(AnalysisSettings::default())
             .map_err(|err| format!("analysis cache unavailable: {err}"))?;
+        if let Some(model) = &depth {
+            let owned: Arc<dd_inference::DepthAnything> = Arc::clone(model);
+            let estimator: Arc<dyn DepthEstimator> = owned;
+            pipeline = pipeline.with_depth_estimator(estimator);
+        }
         Ok(Self {
             pipeline,
+            depth,
             inner: Mutex::new(Inner {
                 settings,
                 renderer: None,
@@ -318,7 +330,7 @@ impl RenderService {
         // The pipeline is owned here; the worker gets its own handle. Analysis is
         // read-only apart from the cache, which is content-addressed and
         // atomic-write, so two jobs cannot corrupt each other's entry.
-        let pipeline = AnalysisPipeline::with_cache(
+        let mut pipeline = AnalysisPipeline::with_cache(
             dd_analysis::AnalysisCache::open(
                 self.pipeline.cache_root().to_path_buf(),
                 dd_analysis::DEFAULT_BUDGET_BYTES,
@@ -327,6 +339,13 @@ impl RenderService {
             self.pipeline.settings(),
         )
         .map_err(|err| format!("analysis settings rejected: {err}"))?;
+        // A fresh pipeline would default to the heuristic; carry the installed model
+        // into the worker so one analysis and the next produce comparable results.
+        if let Some(model) = &self.depth {
+            let owned: Arc<dd_inference::DepthAnything> = Arc::clone(model);
+            let estimator: Arc<dyn DepthEstimator> = owned;
+            pipeline = pipeline.with_depth_estimator(estimator);
+        }
 
         let worker_path = path.clone();
         let worker_label = path.display().to_string();
@@ -969,6 +988,57 @@ impl RenderService {
 impl Drop for RenderService {
     fn drop(&mut self) {
         self.shutdown();
+    }
+}
+
+/// The depth model the engine looks for in the model store.
+const DEPTH_MODEL_ID: &str = "depth-anything-v2-small";
+
+/// Opens the installed depth model, or returns `None` when it is absent or unusable.
+///
+/// Absence is the normal first-run state: analysis then uses the deterministic heuristic,
+/// and the cache key records that, so installing the model invalidates old results instead
+/// of mixing them. An unusable model (missing DirectML runtime, corrupt file, unsupported
+/// provider) is also a fallback, not a startup failure: a wallpaper must still render.
+fn open_depth_model() -> Option<Arc<dd_inference::DepthAnything>> {
+    // Unit tests must not depend on a 95 MiB model, a GPU or the DirectML runtime being
+    // present on the developer machine. The model path is covered by the probe and by the
+    // live engine run recorded in docs/IMPLEMENTATION_STATE.md.
+    if cfg!(test) {
+        return None;
+    }
+    let store = dd_models::ModelStore::default_location()?;
+    let manifest = dd_models::Manifest::builtin().ok()?;
+    let model = manifest.require_model(DEPTH_MODEL_ID).ok()?;
+    let variant = model.default_variant().ok()?;
+    if variant.files.len() != 1 {
+        return None;
+    }
+    let status = store.status(model, variant).ok()?;
+    if status.state != dd_models::VariantState::Installed {
+        return None;
+    }
+    let path = store.file_path(model, &variant.files[0]);
+    let started = Instant::now();
+    match dd_inference::DepthAnything::open_best(&path, &model.revision) {
+        Ok(adapter) => {
+            tracing::info!(
+                target: "discodesk_engine",
+                provider = adapter.provider().name(),
+                model = model.id,
+                loaded_ms = started.elapsed().as_millis() as u64,
+                "depth model ready"
+            );
+            Some(Arc::new(adapter))
+        }
+        Err(err) => {
+            tracing::warn!(
+                target: "discodesk_engine",
+                error = %err,
+                "depth model could not be opened; the heuristic will be used"
+            );
+            None
+        }
     }
 }
 

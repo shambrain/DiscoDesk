@@ -784,6 +784,8 @@ scene integration, Studio surfaces and desktop validation have not started.** Bi
 | `crates/dd-models/manifest.json` | Depth Anything V2 Small (4 variants) and SlimSAM-77 (3 variants), each file pinned to a 40-hex revision and a SHA-256 | validated by `cargo test -p dd-models` |
 | `crates/dd-models` | Manifest validation, store layout, hashing, `Fetcher` trait, resumable/atomic installer, `FileFetcher`, `HttpFetcher` | 21 unit tests + 2 network tests |
 | `crates/dd-models/examples/install.rs` | Download/verify diagnostic with progress | used for the measurements below |
+| `crates/dd-inference` | ONNX Runtime runtime, provider selection, Depth Anything V2 Small adapter implementing `dd_analysis::DepthEstimator` | 7 tests + live GPU/CPU probe |
+| `docs/AI_INFERENCE.md` | Runtime, provider traps, adapter contract and measured timings | measured on this machine |
 
 ### 13.2 Measured on this machine
 
@@ -801,20 +803,31 @@ scene integration, Studio surfaces and desktop validation have not started.** Bi
   falls back to the heuristic with `meta.warnings` naming it, and the model identity still
   keys the cache. `PIPELINE_VERSION` is 4. Three new tests cover the model plane, the fallback
   and the cache key; `cargo test -p dd-analysis` is 57 passing.
+- **Real depth inference runs and is wired into the engine.** ONNX Runtime 1.31 via `ort`
+  2.0.0-rc.15: session load 423 ms, warm inference at the map-sized input **56.1 ms on
+  DirectML** versus 249.7 ms on CPU (n=10), 433/490 nodes on DirectML, 57/490 shape/resize
+  nodes on CPU as ONNX Runtime reports. A full model analysis of a 5120x2880 wallpaper is
+  85.3 ms of compute versus 15.2 ms for the heuristic. Two provider traps are documented and
+  handled: `ort` fails silently to CPU unless `.error_on_failure()` is used, and `DirectML.dll`
+  must be beside the executable or DirectML fails with `887A0004`.
+- Live engine evidence: `method: model`, `depth.source: model`,
+  `modelId: depth-anything-v2-small`, `confidence: 92`, no warnings; removing the model
+  directory returns `method: heuristic` with no warnings and no failure.
+- The depth plane was inspected: the reference car wallpaper produces a coherent map (car
+  nearer than the garage), written as `%TEMP%\discodesk-gate3-audio-desktop\depth-map-gpu.png`.
 
 ### 13.3 Not done
 
 - No engine or Studio wiring: no download UI, no first-run acquisition, no progress display,
   no remove/update/rollback flow.
-- No ONNX Runtime dependency or provider detection; no inference of any kind.
-- No scene representation, masks, lighting, motion mapping or desktop validation.
-- `meta.warnings` is carried over IPC but the Studio analysis view does not render it yet.
+- No segmentation, masks, scene representation, lighting, motion mapping or desktop validation.
+- No user-visible provider or analysis-quality control; the model is used when installed.
+- `meta.warnings` is carried over IPC and rendered by the Studio, but no model failure has been
+  exercised through the engine yet (only through pipeline tests).
 
 ### 13.4 Exact next task
 
-Integrate ONNX Runtime behind `dd-models` (pin `ort` 2.0.0-rc.15 exactly, DirectML plus CPU
-fallback), implement the Depth Anything V2 Small adapter that implements
-`dd_analysis::DepthEstimator` (518x518 preprocessing from `preprocessor_config.json`,
-relative-depth postprocessing, resampling already handled by the pipeline), and record
-provider, first/warm inference latency and memory on this machine. Do not change the renderer
-for this step: it already consumes the depth plane.
+Add the segmentation adapter (SlimSAM-77 first, EfficientSAM-Ti as the measured alternative)
+behind a new `dd_analysis` object/segment seam, then build the scene representation (object
+records, masks, depth ordering, confidence and warnings) and render it in the Studio analysis
+workspace. Keep the depth path untouched; it is measured and working.

@@ -111,9 +111,13 @@ is injected. A model that fails is not fatal: the heuristic plane is used, `meth
 why. `PIPELINE_VERSION` is **4**; the model id and version remain part of the cache key,
 so switching estimators never mixes outputs.
 
-No model is wired in yet: the engine still constructs the pipeline with the heuristic.
-The ONNX adapter is the next step (Gate AI-2), and it plugs into this seam without
-touching the renderer.
+Depth Anything V2 Small is wired in: `crates/dd-inference` opens the installed checkpoint on
+ONNX Runtime (DirectML when it attaches, CPU otherwise) and the engine injects it into every
+analysis. Measured warm inference is 56.1 ms on DirectML versus 249.7 ms on CPU at the
+map-sized input; a full analysis of a 5120x2880 wallpaper is 85.3 ms of compute. When the
+model is absent or fails, the engine reports `method: heuristic` and analysis continues, so
+the renderer contract is unchanged either way. Details and the two provider traps:
+`docs/AI_INFERENCE.md`.
 
 ### Protection is relative, and that mattered
 

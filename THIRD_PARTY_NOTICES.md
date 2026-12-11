@@ -25,7 +25,7 @@ including AGPL/GPL/LGPL, CDDL, EPL, OSL, SSPL and every CC-BY-NC variant.
 
 - `adler2@2.0.1`
 
-### Apache-2.0 (207)
+### Apache-2.0 (219)
 
 - `adler2@2.0.1`
 - `allocator-api2@0.2.22`
@@ -36,6 +36,7 @@ including AGPL/GPL/LGPL, CDDL, EPL, OSL, SSPL and every CC-BY-NC variant.
 - `aws-lc-rs@1.19.0`
 - `aws-lc-sys@0.47.0`
 - `base64@0.23.1`
+- `base64ct@1.8.3`
 - `bit-set@0.10.0`
 - `bit-set@0.8.0`
 - `bit-vec@0.8.0`
@@ -63,6 +64,7 @@ including AGPL/GPL/LGPL, CDDL, EPL, OSL, SSPL and every CC-BY-NC variant.
 - `crossbeam-utils@0.8.23`
 - `crypto-common@0.2.2`
 - `ctor@1.0.14`
+- `der@0.8.3`
 - `deranged@0.5.9`
 - `digest@0.11.3`
 - `dirs@7.0.0`
@@ -111,7 +113,9 @@ including AGPL/GPL/LGPL, CDDL, EPL, OSL, SSPL and every CC-BY-NC variant.
 - `litrs@1.1.0`
 - `lock_api@0.4.14`
 - `log@0.4.35`
+- `lzma-rust2@0.15.8`
 - `markup5ever@0.39.0`
+- `matrixmultiply@0.3.11`
 - `mime@0.3.18`
 - `miniz_oxide@0.8.9`
 - `miniz_oxide@0.9.1`
@@ -119,11 +123,18 @@ including AGPL/GPL/LGPL, CDDL, EPL, OSL, SSPL and every CC-BY-NC variant.
 - `muda@0.20.0`
 - `naga@30.0.2`
 - `naga-types@30.0.2`
+- `native-tls@0.2.18`
+- `ndarray@0.17.2`
+- `num-complex@0.4.6`
 - `num-conv@0.2.2`
+- `num-integer@0.1.47`
 - `num-traits@0.2.19`
 - `once_cell@1.21.4`
+- `ort@2.0.0-rc.15`
+- `ort-sys@2.0.0-rc.15`
 - `parking_lot@0.12.5`
 - `parking_lot_core@0.9.12`
+- `pem-rfc7468@1.0.0`
 - `percent-encoding@2.3.2`
 - `pin-project-lite@0.2.19`
 - `png@0.18.1`
@@ -137,6 +148,7 @@ including AGPL/GPL/LGPL, CDDL, EPL, OSL, SSPL and every CC-BY-NC variant.
 - `quote@1.0.47`
 - `range-alloc@0.1.5`
 - `raw-window-handle@0.6.2`
+- `rawpointer@0.2.1`
 - `regex@1.13.2`
 - `regex-automata@0.4.19`
 - `regex-syntax@0.8.12`
@@ -255,20 +267,22 @@ including AGPL/GPL/LGPL, CDDL, EPL, OSL, SSPL and every CC-BY-NC variant.
 
 - `dunce@1.0.5`
 
-### CDLA-Permissive-2.0 (1)
+### CDLA-Permissive-2.0 (2)
 
+- `webpki-root-certs@1.0.12`
 - `webpki-roots@1.0.12`
 
-### ISC (6)
+### ISC (7)
 
 - `aws-lc-rs@1.19.0`
 - `aws-lc-sys@0.47.0`
+- `hmac-sha256@1.1.16`
 - `libloading@0.8.9`
 - `rustls@0.23.48`
 - `rustls-webpki@0.103.17`
 - `untrusted@0.9.0`
 
-### MIT (258)
+### MIT (270)
 
 - `adler2@2.0.1`
 - `aho-corasick@1.1.5`
@@ -279,6 +293,7 @@ including AGPL/GPL/LGPL, CDDL, EPL, OSL, SSPL and every CC-BY-NC variant.
 - `autocfg@1.5.1`
 - `aws-lc-sys@0.47.0`
 - `base64@0.23.1`
+- `base64ct@1.8.3`
 - `bit-set@0.10.0`
 - `bit-set@0.8.0`
 - `bit-vec@0.8.0`
@@ -316,6 +331,7 @@ including AGPL/GPL/LGPL, CDDL, EPL, OSL, SSPL and every CC-BY-NC variant.
 - `darling@0.24.1`
 - `darling_core@0.24.1`
 - `darling_macro@0.24.1`
+- `der@0.8.3`
 - `deranged@0.5.9`
 - `derive_more@2.1.1`
 - `derive_more-impl@2.1.1`
@@ -373,6 +389,7 @@ including AGPL/GPL/LGPL, CDDL, EPL, OSL, SSPL and every CC-BY-NC variant.
 - `log@0.4.35`
 - `markup5ever@0.39.0`
 - `matchers@0.2.0`
+- `matrixmultiply@0.3.11`
 - `memchr@2.8.3`
 - `mime@0.3.18`
 - `miniz_oxide@0.8.9`
@@ -380,14 +397,21 @@ including AGPL/GPL/LGPL, CDDL, EPL, OSL, SSPL and every CC-BY-NC variant.
 - `muda@0.20.0`
 - `naga@30.0.2`
 - `naga-types@30.0.2`
+- `native-tls@0.2.18`
+- `ndarray@0.17.2`
 - `new_debug_unreachable@1.0.6`
 - `nu-ansi-term@0.50.3`
+- `num-complex@0.4.6`
 - `num-conv@0.2.2`
+- `num-integer@0.1.47`
 - `num-traits@0.2.19`
 - `once_cell@1.21.4`
 - `ordered-float@5.5.1`
+- `ort@2.0.0-rc.15`
+- `ort-sys@2.0.0-rc.15`
 - `parking_lot@0.12.5`
 - `parking_lot_core@0.9.12`
+- `pem-rfc7468@1.0.0`
 - `percent-encoding@2.3.2`
 - `phf@0.13.1`
 - `phf_codegen@0.13.1`
@@ -408,6 +432,7 @@ including AGPL/GPL/LGPL, CDDL, EPL, OSL, SSPL and every CC-BY-NC variant.
 - `quote@1.0.47`
 - `range-alloc@0.1.5`
 - `raw-window-handle@0.6.2`
+- `rawpointer@0.2.1`
 - `regex@1.13.2`
 - `regex-automata@0.4.19`
 - `regex-syntax@0.8.12`
@@ -418,6 +443,7 @@ including AGPL/GPL/LGPL, CDDL, EPL, OSL, SSPL and every CC-BY-NC variant.
 - `rustls@0.23.48`
 - `rustls-pki-types@1.16.0`
 - `same-file@1.0.6`
+- `schannel@0.1.31`
 - `schemars@0.8.22`
 - `schemars_derive@0.8.22`
 - `scopeguard@1.2.0`
@@ -586,7 +612,7 @@ including AGPL/GPL/LGPL, CDDL, EPL, OSL, SSPL and every CC-BY-NC variant.
 - `zune-core@0.5.3`
 - `zune-jpeg@0.5.15`
 
-### Unlicensed (13)
+### Unlicensed (14)
 
 - `dd-analysis@0.1.0`
 - `dd-audio@0.1.0`
@@ -594,6 +620,7 @@ including AGPL/GPL/LGPL, CDDL, EPL, OSL, SSPL and every CC-BY-NC variant.
 - `dd-diagnostics@0.1.0`
 - `dd-dock@0.1.0`
 - `dd-dsp@0.1.0`
+- `dd-inference@0.1.0`
 - `dd-ipc@0.1.0`
 - `dd-models@0.1.0`
 - `dd-platform@0.1.0`

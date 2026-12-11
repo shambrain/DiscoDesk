@@ -28,8 +28,15 @@ dd-diagnostics = { workspace = true }
 dd-dock = { workspace = true }
 dd-dsp = { workspace = true }
 dd-ipc = { workspace = true }
+dd-models = { workspace = true }
 dd-platform = { workspace = true }
 dd-renderer = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+dd-inference = { workspace = true, features = ["directml"] }
+
+[target.'cfg(not(windows))'.dependencies]
+dd-inference = { workspace = true }
 
 [dev-dependencies]
 image = { workspace = true }
