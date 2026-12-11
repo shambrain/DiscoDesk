@@ -1,11 +1,11 @@
-﻿# DiscoDock
+# DiscoDock
 
-A compact, topmost bar at the edge of the screen that carries the audio visualizer â€” and,
+A compact, topmost bar at the edge of the screen that carries the audio visualizer -- and,
 later, transport controls and the current track.
 
 Status is recorded per item below. **Implemented** means the code exists and its unit and
 integration tests pass; **Hardware-verified** means it was run on the reference machine
-(Windows 10 Pro 19045.7846, 3440Ã—1440 @ 60 Hz, RX 6700 XT on DX12) with Seelen UI, PecoFence
+(Windows 10 Pro 19045.7846, 3440x1440 @ 60 Hz, RX 6700 XT on DX12) with Seelen UI, PecoFence
 and Windhawk running; **Visually-verified** means a screen capture of the real desktop shows
 it. Nothing here is claimed from the fact that a crate compiles.
 
@@ -32,13 +32,13 @@ it. Nothing here is claimed from the fact that a crate compiles.
 | Path | Responsibility |
 |---|---|
 | `crates/dd-dock/src/settings.rs` | `DockSettings` (edge, size, scale, offsets, margin, radius, opacity, accent, visualizer, `enabledOnStart`, `autoHide`), sanitising and the persisted schema version. |
-| `crates/dd-dock/src/layout.rs` | Pure placement: monitor area + settings â†’ `DockLayout { x, y, width, height }` for each edge and axis. |
+| `crates/dd-dock/src/layout.rs` | Pure placement: monitor area + settings -> `DockLayout { x, y, width, height }` for each edge and axis. |
 | `crates/dd-dock/src/store.rs` | Versioned JSON persistence, atomic replace through a per-write temporary file. |
 | `crates/dd-platform/src/dock_window.rs` | The HWND: class registration, rounded region (`SetWindowRgn`), topmost placement, message pump, `client_size`. |
 | `crates/dd-renderer/src/dock.rs` | `DockRenderer`: one device, one swap chain, the chrome pipeline and the visualizer composite. |
 | `crates/dd-renderer/shaders/dock_chrome.wgsl` | Rounded card, accent edge, top wash. |
 | `crates/dd-renderer/shaders/dock_layer.wgsl` | Samples the visualizer texture into an inset, rounded band. |
-| `apps/discodesk-engine/src/dock.rs` | `DockService`: the owning thread, status snapshot, settings persistence, monitor/monitor-work-area polling, recovery. |
+| `apps/discodesk-engine/src/dock.rs` | `DockService`: the owning thread, status snapshot, settings persistence, monitor work-area polling, recovery. |
 | `apps/discodesk-studio/src/DockPanel.tsx` | Start/stop, edge, style, "open with the engine", status readout. |
 
 The dock thread owns the window, the device and the frame loop. The IPC thread only reads a
@@ -53,7 +53,7 @@ fallback to the full monitor exists only for the case where the work area cannot
 The work area is re-read every 2 s so a taskbar or resolution change is picked up without
 restarting the dock.
 
-Defaults: 560Ã—92 physical pixels, 14 px margin, bottom edge, 24 px corner radius, 0.94
+Defaults: 560 x 92 physical pixels, 14 px margin, bottom edge, 24 px corner radius, 0.94
 opacity, brand cyan accent `[0.03, 0.85, 0.91]` (sRGB 0..1, the same units the visualizer
 settings use).
 
@@ -62,7 +62,7 @@ settings use).
 One frame is:
 
 1. the visualizer rendered into its own `Rgba8UnormSrgb` texture at the **inset** size
-   (`window âˆ’ 10 % of the height` of padding, floor 6 px, ceiling 14 px), and
+   (`window - 10 % of the height` of padding, floor 6 px, ceiling 14 px), and
 2. the swap chain cleared to black, the chrome drawn with a full-screen triangle, then the
    visualizer texture composited into the inset with a rounded mask.
 
@@ -87,10 +87,10 @@ leave a half-written file and two engine instances cannot rename each other's te
 
 | Command | Payload | Result |
 |---|---|---|
-| `StartDock` | â€” | the dock status |
-| `StopDock` | â€” | the dock status |
-| `GetDockStatus` | â€” | the dock status |
-| `SetDockSettings` | `{ "settings": { â€¦ } }` | the dock status after the change |
+| `StartDock` | - | the dock status |
+| `StopDock` | - | the dock status |
+| `GetDockStatus` | - | the dock status |
+| `SetDockSettings` | `{ "settings": { ... } }` | the dock status after the change |
 
 The status carries `running`, `x`, `top`, `width`, `height`, `frames`, `occluded`,
 `uptimeMs`, `frameMicros`, `adapter`, `error`, the complete `settings` and a bounded event
@@ -101,7 +101,7 @@ refuses an unknown field.
 
 ### 7.1 Implemented and unit-tested
 
-- `dd-dock`: 21 tests â€” layout for every edge, sanitising, versioned round trip, malformed
+- `dd-dock`: 21 tests -- layout for every edge, sanitising, versioned round trip, malformed
   JSON, newer-format refusal, NaN refusal, concurrent writers.
 - `dd-renderer`: 56 tests, including both dock shaders parsed and validated by naga
   (without a GPU, so CI catches WGSL errors).
@@ -111,7 +111,7 @@ refuses an unknown field.
 ### 7.2 Hardware-verified on this machine
 
 - The dock window is created and placed by the engine thread: `x=1440, top=1283,
-  560Ã—92` on a 3440Ã—1440 desktop with a 51 px taskbar â€” i.e. centred on the work area, not
+  560x92` on a 3440x1440 desktop with a 51 px taskbar -- i.e. centred on the work area, not
   on the full monitor. 219 frames in 4 s, `occluded=0`, ~15.5 ms per frame with a 60 Hz
   FIFO swap chain.
 - The window is topmost, visible, not DWM-cloaked, and is the window hit-tested at its
@@ -120,15 +120,16 @@ refuses an unknown field.
   the chrome and the visualizer band and presents them; the capture shows the cyan edge, the
   near-black card and the inset band.
 - With live system audio the engine's own dock shows the bars: the capture at
-  `%TEMP%\discodesk-gate3-audio-desktop\dock-crop-final.png` is the running engine, no probe.
+  `%TEMP%\discodesk-gate3-audio-desktop\dock-live-final.png` is the running engine, no probe.
 - `StartDock`/`StopDock`/`GetDockStatus`/`SetDockSettings` were exercised through
   `discodesk-telemetry --dock-*` against the real engine.
 
 ### 7.3 Visually-verified
 
-- `%TEMP%\discodesk-gate3-audio-desktop\dock-crop-final.png`: the dock over the live desktop,
+- `%TEMP%\discodesk-gate3-audio-desktop\dock-live-final.png`: the dock over the live desktop,
   bars driven by the machine's system audio, above the taskbar.
-- `studio-dock.png`: the Studio panel in the release build with the dock running.
+- `studio-dock-panel.png`: the Studio panel in the release build, showing the dock running at
+  `bottom` (560x92 at 1440,1283), 547 frames presented, 0 occluded.
 
 ### 7.4 Not verified
 
@@ -168,6 +169,6 @@ flip-model swap chain can be promoted to an overlay plane that GDI captures as b
 | Symptom | Cause | Fix |
 |---|---|---|
 | The whole window was black, even the clear colour | The visualizer target lacked `TEXTURE_BINDING`, so the composite's bind group was invalid and wgpu invalidated the entire command buffer | Added the usage; a validation scope on the first frames now reports this class of error instead of a black window |
-| The card covered only the left two thirds of the window | The full-screen triangle's UVs were `0..3`, compressing the panel by 1.5Ã— | UVs `0..2`, which maps NDC `-1..1` to `0..1` |
+| The card covered only the left two thirds of the window | The full-screen triangle's UVs were `0..3`, compressing the panel by 1.5x | UVs `0..2`, which maps NDC `-1..1` to `0..1` |
 | `dock.json` writes failed with "file not found" under parallel test binaries | Two writers shared one temporary file name | Per-write temporary name (`pid` + sequence), plus a concurrency test |
 | The dock sat on top of the taskbar | Placement used `rcMonitor` | Placement uses `rcWork` |

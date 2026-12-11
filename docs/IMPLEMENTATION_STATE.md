@@ -753,7 +753,7 @@ are not implemented.** Specification: `docs/DISCODOCK_SPEC.md`.
 - `frames=219`, `occluded=0`, `frameMicros≈15 496` over 4 s at a 60 Hz FIFO swap chain.
 - The window is topmost, visible, not DWM-cloaked, and is the window `WindowFromPoint`
   returns at its centre.
-- Live system audio drives the band: `%TEMP%\discodesk-gate3-audio-desktop\dock-crop-final.png`.
+- Live system audio drives the band: `%TEMP%\discodesk-gate3-audio-desktop\dock-live-final.png`.
 - A synthetic-spectrum probe drives the band without audio:
   `cargo run -p dd-renderer --example dock_surface_probe`.
 
