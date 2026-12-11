@@ -25,6 +25,8 @@ use std::path::Path;
 use std::sync::Mutex;
 use std::time::Instant;
 
+use dd_analysis::{AnalysisError, ObjectMask, ObjectSegmenter};
+
 use crate::error::InferenceError;
 use crate::provider::Provider;
 
@@ -564,6 +566,37 @@ impl SlimSam {
             "slimsam-77-uniform",
             &self.model_version,
         ))
+    }
+}
+
+impl ObjectSegmenter for SlimSam {
+    fn model_id(&self) -> &str {
+        "slimsam-77-uniform"
+    }
+
+    fn model_version(&self) -> &str {
+        &self.model_version
+    }
+
+    fn segment(
+        &self,
+        rgb: &[u8],
+        width: u32,
+        height: u32,
+        map_width: u32,
+        map_height: u32,
+    ) -> Result<Vec<ObjectMask>, AnalysisError> {
+        let proposals = self
+            .proposals(rgb, width, height, map_width, map_height)
+            .map_err(|err| AnalysisError::DecodeFailed(format!("slimsam: {err}")))?;
+        Ok(proposals
+            .proposals
+            .into_iter()
+            .map(|proposal| ObjectMask {
+                mask: proposal.mask,
+                confidence: proposal.confidence,
+            })
+            .collect())
     }
 }
 

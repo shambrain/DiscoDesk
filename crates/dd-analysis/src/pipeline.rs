@@ -32,6 +32,7 @@ use crate::maps::{
     DepthInfo, DepthSource, MapPlane, VisualMaps, build_maps, build_maps_with_depth, downsample_to,
     palette,
 };
+use crate::scene::{ObjectSegmenter, SceneMeta, SceneSource, build_scene};
 
 pub use crate::heuristic::DepthEstimator;
 
@@ -44,7 +45,9 @@ pub use crate::heuristic::DepthEstimator;
 /// v4: the injected depth estimator is actually used (the plane, its identity and its
 ///     trust), a failed model falls back to the heuristic with a warning, and a model
 ///     result may report confidence above the heuristic's cap.
-pub const PIPELINE_VERSION: u32 = 4;
+/// v5: object segmentation produces a scene (object records plus a label plane); the cache
+///     payload carries eight planes and the cache key includes the segmenter identity.
+pub const PIPELINE_VERSION: u32 = 5;
 
 /// Refuse sources larger than this on disk.
 ///
@@ -157,6 +160,8 @@ pub struct AnalysisMeta {
     /// Empty when nothing went wrong. A client must show these rather than silently
     /// presenting a heuristic result as a model result.
     pub warnings: Vec<String>,
+    /// The scene: object proposals, their depth ordering and protection state.
+    pub scene: SceneMeta,
     /// Up to `palette_colours` dominant colours, most populous first.
     pub palette: Vec<[u8; 3]>,
     /// Mean relative luminance, 0..=1.
@@ -183,6 +188,9 @@ pub struct AnalysisResult {
     pub meta: AnalysisMeta,
     /// The planes, at `meta.maps_width` x `meta.maps_height`.
     pub maps: VisualMaps,
+    /// Object ids per map pixel, `0` for background. Separate from `maps` so the renderer''s
+    /// seven-plane contract is unchanged.
+    pub labels: MapPlane,
 }
 
 impl AnalysisResult {
@@ -194,7 +202,9 @@ impl AnalysisResult {
             plane.width == self.meta.maps_width
                 && plane.height == self.meta.maps_height
                 && plane.data.len() == expected
-        })
+        }) && self.labels.width == self.meta.maps_width
+            && self.labels.height == self.meta.maps_height
+            && self.labels.data.len() == expected
     }
 }
 
@@ -235,6 +245,9 @@ pub struct AnalysisPipeline {
     cache: AnalysisCache,
     settings: AnalysisSettings,
     depth: Arc<dyn DepthEstimator>,
+    /// Optional object segmentation. Absent means the scene metadata says `none` and no
+    /// object plane is produced; the visual maps are unaffected either way.
+    segmenter: Option<Arc<dyn ObjectSegmenter>>,
 }
 
 impl std::fmt::Debug for AnalysisPipeline {
@@ -273,6 +286,7 @@ impl AnalysisPipeline {
             cache,
             settings,
             depth: Arc::new(LuminanceHeuristic),
+            segmenter: None,
         })
     }
 
@@ -280,6 +294,13 @@ impl AnalysisPipeline {
     #[must_use]
     pub fn with_depth_estimator(mut self, estimator: Arc<dyn DepthEstimator>) -> Self {
         self.depth = estimator;
+        self
+    }
+
+    /// Adds object segmentation. Its identity enters the cache key.
+    #[must_use]
+    pub fn with_segmenter(mut self, segmenter: Arc<dyn ObjectSegmenter>) -> Self {
+        self.segmenter = Some(segmenter);
         self
     }
 
@@ -304,6 +325,12 @@ impl AnalysisPipeline {
             &self.settings.fingerprint(),
             self.depth.model_id(),
             self.depth.model_version(),
+            self.segmenter
+                .as_ref()
+                .map_or("", |segmenter| segmenter.model_id()),
+            self.segmenter
+                .as_ref()
+                .map_or("", |segmenter| segmenter.model_version()),
         )
     }
 
@@ -527,6 +554,42 @@ impl AnalysisPipeline {
             if model_used { 92.0 } else { 65.0 },
         );
 
+        // Objects are proposed at the map size from the full decoded image. A failed
+        // segmenter leaves an empty scene plus a warning; it never blocks the wallpaper.
+        let (scene, labels) = match &self.segmenter {
+            Some(segmenter) => match segmenter.segment(
+                &decoded.rgb,
+                decoded.width,
+                decoded.height,
+                map_width,
+                map_height,
+            ) {
+                Ok(masks) => build_scene(
+                    &masks,
+                    &maps.depth,
+                    &maps.protect,
+                    map_width,
+                    map_height,
+                    segmenter.model_id(),
+                    segmenter.model_version(),
+                ),
+                Err(err) => {
+                    warnings.push(format!(
+                        "the segmentation model {} did not produce objects ({err}); the scene is empty",
+                        segmenter.model_id()
+                    ));
+                    (
+                        SceneMeta::empty(SceneSource::None, "", ""),
+                        SceneMeta::empty_labels(map_width, map_height),
+                    )
+                }
+            },
+            None => (
+                SceneMeta::empty(SceneSource::None, "", ""),
+                SceneMeta::empty_labels(map_width, map_height),
+            ),
+        };
+
         let result = AnalysisResult {
             meta: AnalysisMeta {
                 pipeline_version: PIPELINE_VERSION,
@@ -559,6 +622,7 @@ impl AnalysisPipeline {
                 },
                 confidence,
                 warnings,
+                scene,
                 palette: palette(&small, self.settings.palette_colours),
                 luminance_mean,
                 contrast,
@@ -569,6 +633,7 @@ impl AnalysisPipeline {
                 analysis_micros: 0,
             },
             maps,
+            labels,
         };
 
         AnalysisResult {
@@ -711,10 +776,11 @@ fn encode_entry(result: &AnalysisResult) -> Result<CachedEntry, AnalysisError> {
     let metadata = serde_json::to_vec(&result.meta)
         .map_err(|err| AnalysisError::CacheUnavailable(err.to_string()))?;
     let mut payload =
-        Vec::with_capacity(result.meta.maps_width as usize * result.meta.maps_height as usize * 7);
+        Vec::with_capacity(result.meta.maps_width as usize * result.meta.maps_height as usize * 8);
     for plane in result.maps.planes() {
         payload.extend_from_slice(&plane.data);
     }
+    payload.extend_from_slice(&result.labels.data);
     Ok(CachedEntry {
         pipeline_version: PIPELINE_VERSION,
         metadata,
@@ -749,7 +815,7 @@ fn decode_entry(entry: &CachedEntry) -> Result<AnalysisResult, AnalysisError> {
 
     let plane_len = meta.maps_width as usize * meta.maps_height as usize;
     let expected = plane_len
-        .checked_mul(7)
+        .checked_mul(8)
         .ok_or_else(|| AnalysisError::CacheRejected("plane size overflow".to_owned()))?;
     if entry.payload.len() != expected {
         return Err(AnalysisError::CacheRejected(format!(
@@ -781,8 +847,9 @@ fn decode_entry(entry: &CachedEntry) -> Result<AnalysisResult, AnalysisError> {
         particle_safe: next()?,
         protect: next()?,
     };
+    let labels = next()?;
 
-    let result = AnalysisResult { meta, maps };
+    let result = AnalysisResult { meta, maps, labels };
     if !result.is_consistent() {
         return Err(AnalysisError::CacheRejected(
             "a plane does not match the declared map size".to_owned(),
@@ -1008,11 +1075,13 @@ mod tests {
                 protected_fraction: 0.1,
                 particle_safe_fraction: 0.2,
                 warnings: Vec::new(),
+                scene: SceneMeta::empty(SceneSource::None, "", ""),
                 maps_width: 4,
                 maps_height: 4,
                 analysis_micros: 0,
             },
             maps: build_maps(&[9_u8; 4 * 4 * 3], 4, 4),
+            labels: SceneMeta::empty_labels(4, 4),
         };
         let mut entry = encode_entry(&result).expect("encode");
         entry.pipeline_version = PIPELINE_VERSION + 1;
@@ -1041,11 +1110,13 @@ mod tests {
                 protected_fraction: 0.0,
                 particle_safe_fraction: 0.0,
                 warnings: Vec::new(),
+                scene: SceneMeta::empty(SceneSource::None, "", ""),
                 maps_width: 8,
                 maps_height: 8,
                 analysis_micros: 0,
             },
             maps: build_maps(&[9_u8; 8 * 8 * 3], 8, 8),
+            labels: SceneMeta::empty_labels(8, 8),
         };
         let mut entry = encode_entry(&result).expect("encode");
         entry.payload.truncate(64);
@@ -1153,6 +1224,115 @@ mod tests {
         });
         let outcome = pipeline.analyze_bytes(&png(64, 64)).expect("analysis");
         assert!(outcome.result.meta.palette.len() <= 3);
+    }
+
+    /// A stand-in segmenter: the left half of the map, or a deliberate failure.
+    struct FakeSegmenter {
+        fail: bool,
+    }
+
+    impl ObjectSegmenter for FakeSegmenter {
+        fn model_id(&self) -> &str {
+            "fake-segmenter"
+        }
+
+        fn model_version(&self) -> &str {
+            "v1"
+        }
+
+        fn segment(
+            &self,
+            _rgb: &[u8],
+            _width: u32,
+            _height: u32,
+            map_width: u32,
+            map_height: u32,
+        ) -> Result<Vec<crate::scene::ObjectMask>, AnalysisError> {
+            if self.fail {
+                return Err(AnalysisError::DecodeFailed(
+                    "intentional segmenter failure".to_owned(),
+                ));
+            }
+            let mut mask = vec![0_u8; (map_width * map_height) as usize];
+            for y in 0..map_height {
+                for x in 0..(map_width / 2).max(1) {
+                    mask[(y * map_width + x) as usize] = 1;
+                }
+            }
+            Ok(vec![crate::scene::ObjectMask {
+                mask,
+                confidence: 88,
+            }])
+        }
+    }
+
+    fn segmented_pipeline(root: &TempRoot, fail: bool) -> AnalysisPipeline {
+        root.pipeline(AnalysisSettings::default())
+            .with_segmenter(Arc::new(FakeSegmenter { fail }))
+    }
+
+    #[test]
+    fn a_segmenter_produces_a_scene_that_survives_the_cache() {
+        let root = TempRoot::new("scene");
+        let pipeline = segmented_pipeline(&root, false);
+        let path = root.write("a.png", &png(160, 90));
+        let first = pipeline.analyze_file(&path).expect("analysis");
+        assert_eq!(first.cache, CacheStatus::Miss);
+        assert_eq!(first.result.meta.scene.source, SceneSource::Model);
+        assert_eq!(first.result.meta.scene.model_id, "fake-segmenter");
+        assert_eq!(first.result.meta.scene.objects.len(), 1);
+        let object = &first.result.meta.scene.objects[0];
+        assert_eq!(object.id, 1);
+        assert_eq!(object.label, "object");
+        assert_eq!(object.confidence, 88);
+        let labelled = first
+            .result
+            .labels
+            .data
+            .iter()
+            .filter(|value| **value == 1)
+            .count();
+        assert!(labelled > 0);
+        assert_eq!(
+            labelled as u32,
+            first.result.labels.data.len() as u32 / 2,
+            "left half"
+        );
+
+        let second = pipeline.analyze_file(&path).expect("cached");
+        assert_eq!(second.cache, CacheStatus::Hit);
+        assert_eq!(second.result.labels.data, first.result.labels.data);
+        assert_eq!(second.result.meta.scene, first.result.meta.scene);
+    }
+
+    #[test]
+    fn a_failing_segmenter_warns_and_leaves_an_empty_scene() {
+        let root = TempRoot::new("scene-failed");
+        let pipeline = segmented_pipeline(&root, true);
+        let path = root.write("a.png", &png(96, 54));
+        let out = pipeline.analyze_file(&path).expect("analysis");
+        assert_eq!(out.result.meta.scene.source, SceneSource::None);
+        assert!(out.result.meta.scene.objects.is_empty());
+        assert!(out.result.labels.data.iter().all(|value| *value == 0));
+        assert!(
+            out.result
+                .meta
+                .warnings
+                .iter()
+                .any(|warning| warning.contains("segmentation model fake-segmenter")),
+            "{:?}",
+            out.result.meta.warnings
+        );
+    }
+
+    #[test]
+    fn the_segmenter_identity_changes_the_cache_key() {
+        let root = TempRoot::new("scene-key");
+        let plain = root.pipeline(AnalysisSettings::default());
+        let segmented = segmented_pipeline(&root, false);
+        let key_a = plain.key_for(b"same bytes");
+        let key_b = segmented.key_for(b"same bytes");
+        assert_ne!(key_a, key_b);
     }
 
     #[test]

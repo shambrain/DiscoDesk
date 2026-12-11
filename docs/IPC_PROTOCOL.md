@@ -314,23 +314,39 @@ feature frames to its own renderer in-process.
   "error": null,
   "monitorId": "\\\\?\\DISPLAY#...",
   "cacheRoot": "C:\\Users\\...\\DiscoDesk\\cache\\analysis",
-  "pipelineVersion": 4,
+  "pipelineVersion": 5,
   "analysis": {
     "source": { "sha256": "1321...", "width": 4124, "height": 2626,
                 "format": "jpg", "orientation": 1, "byteLen": 7061949 },
-    "method": "heuristic",
-    "depth": { "source": "heuristic", "modelId": "heuristic-luminance-v1",
-               "modelVersion": "", "confidence": 45 },
-    "confidence": 61,
+    "method": "model",
+    "depth": { "source": "model", "modelId": "depth-anything-v2-small",
+               "modelVersion": "4472b736...", "confidence": 78 },
+    "confidence": 92,
     "warnings": [],
+    "scene": {
+      "version": 1,
+      "source": "model",              // model | user | none
+      "modelId": "slimsam-77-uniform",
+      "modelVersion": "5850ab45...",
+      "objects": [
+        { "id": 1, "label": "object", "confidence": 96,
+          "bbox": [0, 32, 320, 180], "areaFraction": 0.388,
+          "meanDepth": 150, "protected": false, "source": "model" }
+      ]
+    },
     "palette": ["#282828", "#d83888"],
     "luminanceMean": 0.329, "contrast": 0.141,
     "protectedFraction": 0.205, "particleSafeFraction": 0.444,
     "mapsWidth": 320, "mapsHeight": 204,
-    "analysisMicros": 13130, "pipelineVersion": 4
+    "analysisMicros": 13130, "pipelineVersion": 5
   }
 }
 ```
+
+`warnings` carries model fallbacks (for example a depth or segmentation model that failed) and
+`scene` carries class-agnostic object proposals: ids are painted into the label plane, `0` is
+background, and `meanDepth`/`protected` are what the motion layer may use to bound movement. A
+client must show warnings rather than presenting a fallback as model output.
 
 `GetRenderTelemetry` returns the adapter, the motion budget actually in force, the
 bounded timing percentiles and the audio state the renderer last saw:

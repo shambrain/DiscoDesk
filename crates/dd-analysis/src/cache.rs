@@ -101,6 +101,8 @@ impl AnalysisCache {
         settings_fingerprint: &str,
         depth_model_id: &str,
         depth_model_version: &str,
+        segmenter_model_id: &str,
+        segmenter_model_version: &str,
     ) -> String {
         let mut hasher = Sha256::new();
         hasher.update(b"dd-analysis-key-v1\0");
@@ -112,6 +114,10 @@ impl AnalysisCache {
         hasher.update(depth_model_id.as_bytes());
         hasher.update(b"\0");
         hasher.update(depth_model_version.as_bytes());
+        hasher.update(b"\0");
+        hasher.update(segmenter_model_id.as_bytes());
+        hasher.update(b"\0");
+        hasher.update(segmenter_model_version.as_bytes());
         hex_lower(&hasher.finalize())
     }
 
@@ -362,15 +368,17 @@ mod tests {
 
     #[test]
     fn keys_differ_for_different_bytes_and_settings() {
-        let a = AnalysisCache::key(b"one", 1, "map=256", "heuristic", "");
-        let b = AnalysisCache::key(b"two", 1, "map=256", "heuristic", "");
-        let c = AnalysisCache::key(b"one", 2, "map=256", "heuristic", "");
-        let d = AnalysisCache::key(b"one", 1, "map=512", "heuristic", "");
-        let e = AnalysisCache::key(b"one", 1, "map=256", "model", "abc");
+        let a = AnalysisCache::key(b"one", 1, "map=256", "heuristic", "", "", "");
+        let b = AnalysisCache::key(b"two", 1, "map=256", "heuristic", "", "", "");
+        let c = AnalysisCache::key(b"one", 2, "map=256", "heuristic", "", "", "");
+        let d = AnalysisCache::key(b"one", 1, "map=512", "heuristic", "", "", "");
+        let e = AnalysisCache::key(b"one", 1, "map=256", "model", "abc", "", "");
+        let f = AnalysisCache::key(b"one", 1, "map=256", "heuristic", "", "slimsam", "rev1");
         assert_ne!(a, b);
         assert_ne!(a, c, "pipeline version must change the key");
         assert_ne!(a, d, "settings must change the key");
         assert_ne!(a, e, "model identity must change the key");
+        assert_ne!(a, f, "segmenter identity must change the key");
         assert_eq!(a.len(), 64);
     }
 

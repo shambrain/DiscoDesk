@@ -57,6 +57,22 @@ export interface WallpaperView {
   hosting: boolean;
 }
 
+export interface SceneObjectView {
+  id: number;
+  label: string;
+  confidence: number;
+  bbox: [number, number, number, number];
+  areaFraction: number;
+  meanDepth: number;
+  protected: boolean;
+}
+
+export interface SceneView {
+  kind: 'model' | 'user' | 'none';
+  modelId?: string;
+  objects: SceneObjectView[];
+}
+
 export interface AnalysisView {
   kind: 'ready' | 'analyzing' | 'idle' | 'failed' | 'unavailable';
   label: string;
@@ -79,6 +95,8 @@ export interface AnalysisView {
    * less capable than the chosen model implies.
    */
   warnings: string[];
+  /** Object proposals: class-agnostic masks with depth and protection state. */
+  scene: SceneView;
 }
 
 export interface RenderView {
@@ -242,6 +260,7 @@ export function describeAnalysis(raw: unknown): AnalysisView {
       label: 'Analysis unavailable',
       palette: [],
       warnings: [],
+      scene: { kind: 'none', objects: [] },
       detail: 'the engine returned no analysis object',
     };
   }
@@ -276,6 +295,7 @@ export function describeAnalysis(raw: unknown): AnalysisView {
               : 'Unknown analysis state',
     palette: [],
     warnings: [],
+    scene: { kind: 'none', objects: [] },
     cache,
     loadMs: readNumber(raw, 'loadMs') ?? undefined,
     detail: error ?? undefined,
@@ -312,6 +332,61 @@ export function describeAnalysis(raw: unknown): AnalysisView {
     warnings: Array.isArray(analysis.warnings)
       ? analysis.warnings.filter((entry): entry is string => typeof entry === 'string')
       : [],
+    scene: readScene(analysis.scene),
+  };
+}
+
+/** Validates one scene object from the engine. */
+function readSceneObject(raw: Record<string, unknown>): SceneObjectView | undefined {
+  const id = readNumber(raw, 'id');
+  const bbox = raw.bbox;
+  if (
+    id === null ||
+    !Number.isInteger(id) ||
+    id < 1 ||
+    !Array.isArray(bbox) ||
+    bbox.length !== 4
+  ) {
+    return undefined;
+  }
+  const [left, top, right, bottom] = bbox;
+  if (
+    typeof left !== 'number' ||
+    typeof top !== 'number' ||
+    typeof right !== 'number' ||
+    typeof bottom !== 'number'
+  ) {
+    return undefined;
+  }
+  return {
+    id,
+    label: typeof raw.label === 'string' ? raw.label : 'object',
+    confidence: readNumber(raw, 'confidence') ?? 0,
+    bbox: [left, top, right, bottom],
+    areaFraction: readNumber(raw, 'areaFraction') ?? 0,
+    meanDepth: readNumber(raw, 'meanDepth') ?? 0,
+    protected: raw.protected === true,
+  };
+}
+
+/** Validates the scene the engine produced. An unknown source is shown as `none`. */
+export function readScene(raw: unknown): SceneView {
+  if (!isRecord(raw)) {
+    return { kind: 'none', objects: [] };
+  }
+  const source = raw.source;
+  const kind = source === 'model' || source === 'user' ? source : 'none';
+  const objects = Array.isArray(raw.objects)
+    ? raw.objects
+        .filter(isRecord)
+        .map(readSceneObject)
+        .filter((object): object is SceneObjectView => object !== undefined)
+        .slice(0, 255)
+    : [];
+  return {
+    kind,
+    modelId: typeof raw.modelId === 'string' && raw.modelId.length > 0 ? raw.modelId : undefined,
+    objects,
   };
 }
 

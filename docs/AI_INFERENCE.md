@@ -140,11 +140,58 @@ Mask quality has no ground truth here: the proposal overlay
 segmentation is coherent (the car's body, a wheel, a door, the ceiling band, the floor and
 columns). That is evidence of plausibility, not an IoU score against annotations.
 
-## 8. Not done
+## 8. The scene representation
 
-- Segmentation (SlimSAM/EfficientSAM), masks, scene layers, lighting intelligence.
-- A user-visible provider/quality setting; today the model is used when installed.
-- Model download UI and first-run acquisition (the local model was installed by copying the
-  verified download, not by a silent network fetch inside the app).
-- Studio visualisation of the depth map or the provider.
-- Any desktop-host audio-reactive acceptance for the AI path.
+The pipeline turns proposals into a versioned scene, not just a mask list:
+
+```jsonc
+"scene": {
+  "version": 1,
+  "source": "model",            // model | user | none
+  "modelId": "slimsam-77-uniform",
+  "modelVersion": "5850ab45...",
+  "objects": [{
+    "id": 1, "label": "object", // class-agnostic until a classifier exists
+    "confidence": 96,
+    "bbox": [0, 32, 320, 180],
+    "areaFraction": 0.388,
+    "meanDepth": 150,           // mean relative depth over the mask, 255 = nearer
+    "protected": false,         // most of the mask is detail the motion layer must keep still
+    "source": "model"
+  }]
+}
+```
+
+- Object ids `1..=255` are painted into an eighth analysis plane (`labels`), `0` for
+  background. The renderer's seven-plane contract is unchanged: the label plane travels beside
+  the maps in the result and the cache, so the renderer can adopt it without a shader change.
+- The cache container is version 2 with eight planes; the cache key includes the segmenter id
+  and version, so installing or swapping a segmenter cannot reuse an old scene.
+- A failing segmenter is a warning plus an empty scene, never a failed analysis.
+- Proposals are painted in order (highest confidence first); contested pixels belong to the
+  first proposal. `meanDepth` and `protected` are sampled from the depth and protection planes,
+  which is what the motion layer will use to bound movement.
+
+Measured integration (engine, both models installed, DirectML): sessions opened in 429 ms
+(depth) and 732 ms (segmenter); the first analysis of the reference wallpaper produced
+`method=model`, `depth=model`, `scene.source=model`, **7 objects**, no warnings, in 1.48 s of
+compute. That figure includes the segmenter's cold inference; the probe's warm figure is
+587 ms. The engine does not warm the sessions at startup yet, so the first analysis after
+launch pays that cost once.
+
+Large proposals are background regions (one covers 80% of the frame); the scene reports them
+honestly rather than pretending they are foreground subjects. Layer assignment (foreground /
+middle / background) is the next step, not something the current scene claims.
+
+## 9. Not done
+
+- Layer assignment (foreground / middle / background) and any motion use of the scene; the
+  renderer does not sample the label plane yet.
+- Semantic labels: every object is `"object"`; no classifier has been selected or licensed.
+- Manual mask correction, object selection and mask overlays in the Studio. The panel lists the
+  scene objects with confidence, area, depth and protection, but there is no editing yet.
+- A user-visible provider/quality setting; today the models are used when installed.
+- Model download UI and first-run acquisition (the local models were installed by copying the
+  verified downloads, not by a silent network fetch inside the app).
+- Session warm-up at startup, so the first analysis does not pay the cold inference.
+- Lighting intelligence and any desktop-host audio-reactive acceptance for the AI path.

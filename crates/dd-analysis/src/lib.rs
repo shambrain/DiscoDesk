@@ -35,6 +35,7 @@ pub mod error;
 pub mod heuristic;
 pub mod maps;
 pub mod pipeline;
+pub mod scene;
 
 pub use cache::{AnalysisCache, CachedEntry, DEFAULT_BUDGET_BYTES};
 pub use decode::{DecodedImage, MAX_SOURCE_PIXELS, check_pixel_budget, decode};
@@ -46,4 +47,8 @@ pub use maps::{
 pub use pipeline::{
     AnalysisMethod, AnalysisOutcome, AnalysisPipeline, AnalysisResult, AnalysisSettings,
     AnalysisWork, CacheMode, CacheStatus, DepthEstimator, PIPELINE_VERSION, SourceInfo,
+};
+pub use scene::{
+    MAX_SCENE_OBJECTS, ObjectMask, ObjectSegmenter, SCENE_VERSION, SceneMeta, SceneObject,
+    SceneSource, build_scene,
 };

@@ -104,6 +104,35 @@ describe('describeAnalysis', () => {
     expect(view.detail).toBe('the image is empty');
   });
 
+  it('reads scene objects and rejects a malformed one', () => {
+    const view = describeAnalysis({
+      state: 'ready',
+      analysis: {
+        scene: {
+          source: 'model',
+          modelId: 'slimsam-77-uniform',
+          objects: [
+            {
+              id: 1,
+              label: 'object',
+              confidence: 88,
+              bbox: [2, 1, 6, 3],
+              areaFraction: 0.25,
+              meanDepth: 200,
+              protected: false,
+            },
+            { id: 0, bbox: 'nope' },
+          ],
+        },
+      },
+    });
+    expect(view.scene.kind).toBe('model');
+    expect(view.scene.modelId).toBe('slimsam-77-uniform');
+    expect(view.scene.objects).toHaveLength(1);
+    expect(view.scene.objects[0].bbox).toEqual([2, 1, 6, 3]);
+    expect(view.scene.objects[0].meanDepth).toBe(200);
+  });
+
   it('carries analysis warnings so a model fallback is visible', () => {
     const view = describeAnalysis({
       state: 'ready',

@@ -31,6 +31,7 @@ use std::time::Instant;
 
 use dd_analysis::{
     AnalysisPipeline, AnalysisResult, AnalysisSettings, CacheMode, CacheStatus, DepthEstimator,
+    ObjectSegmenter,
 };
 use dd_ipc::{RenderQuality, SetRenderSettingsPayload};
 use dd_platform::{WallpaperSnapshot, default_source};
@@ -182,6 +183,8 @@ pub struct RenderService {
     /// The depth model, when one is installed and could be opened. Shared with analysis
     /// workers so a fresh pipeline uses the same session instead of reloading the graph.
     depth: Option<Arc<dd_inference::DepthAnything>>,
+    /// The object segmenter, when both of its files are installed and it opened.
+    segmenter: Option<Arc<dd_inference::SlimSam>>,
     inner: Mutex<Inner>,
     job: Mutex<Option<AnalysisJob>>,
 }
@@ -203,6 +206,7 @@ impl RenderService {
     /// Returns a message when the analysis cache cannot be opened.
     pub fn new(settings: RenderSettings) -> Result<Self, String> {
         let depth = open_depth_model();
+        let segmenter = open_segmenter();
         let mut pipeline = AnalysisPipeline::open_default(AnalysisSettings::default())
             .map_err(|err| format!("analysis cache unavailable: {err}"))?;
         if let Some(model) = &depth {
@@ -210,9 +214,15 @@ impl RenderService {
             let estimator: Arc<dyn DepthEstimator> = owned;
             pipeline = pipeline.with_depth_estimator(estimator);
         }
+        if let Some(model) = &segmenter {
+            let owned: Arc<dd_inference::SlimSam> = Arc::clone(model);
+            let objects: Arc<dyn ObjectSegmenter> = owned;
+            pipeline = pipeline.with_segmenter(objects);
+        }
         Ok(Self {
             pipeline,
             depth,
+            segmenter,
             inner: Mutex::new(Inner {
                 settings,
                 renderer: None,
@@ -345,6 +355,11 @@ impl RenderService {
             let owned: Arc<dd_inference::DepthAnything> = Arc::clone(model);
             let estimator: Arc<dyn DepthEstimator> = owned;
             pipeline = pipeline.with_depth_estimator(estimator);
+        }
+        if let Some(model) = &self.segmenter {
+            let owned: Arc<dd_inference::SlimSam> = Arc::clone(model);
+            let objects: Arc<dyn ObjectSegmenter> = owned;
+            pipeline = pipeline.with_segmenter(objects);
         }
 
         let worker_path = path.clone();
@@ -830,6 +845,8 @@ impl RenderService {
                     .collect::<Vec<_>>(),
                 "luminanceMean": result.meta.luminance_mean,
                 "contrast": result.meta.contrast,
+                "warnings": result.meta.warnings.clone(),
+                "scene": result.meta.scene.clone(),
                 "protectedFraction": result.meta.protected_fraction,
                 "particleSafeFraction": result.meta.particle_safe_fraction,
                 "mapsWidth": result.meta.maps_width,
@@ -988,6 +1005,60 @@ impl RenderService {
 impl Drop for RenderService {
     fn drop(&mut self) {
         self.shutdown();
+    }
+}
+
+/// The segmentation model the engine looks for in the model store.
+const SEGMENTER_MODEL_ID: &str = "slimsam-77-uniform";
+
+/// Opens the installed object segmenter, or returns `None` when it is absent or unusable.
+///
+/// Both files must be installed at the pinned revision. A missing model, a missing DirectML
+/// runtime or a corrupt file leaves the scene empty with no warning at analysis time; the
+/// engine logs why once at startup.
+fn open_segmenter() -> Option<Arc<dd_inference::SlimSam>> {
+    if cfg!(test) {
+        return None;
+    }
+    let store = dd_models::ModelStore::default_location()?;
+    let manifest = dd_models::Manifest::builtin().ok()?;
+    let model = manifest.require_model(SEGMENTER_MODEL_ID).ok()?;
+    let variant = model.default_variant().ok()?;
+    if store.status(model, variant).ok()?.state != dd_models::VariantState::Installed {
+        return None;
+    }
+    let encoder = variant
+        .files
+        .iter()
+        .find(|file| file.name.starts_with("vision_encoder"))?;
+    let decoder = variant
+        .files
+        .iter()
+        .find(|file| file.name.starts_with("prompt_encoder_mask_decoder"))?;
+    let started = Instant::now();
+    match dd_inference::SlimSam::open_best(
+        &store.file_path(model, encoder),
+        &store.file_path(model, decoder),
+        &model.revision,
+    ) {
+        Ok(segmenter) => {
+            tracing::info!(
+                target: "discodesk_engine",
+                provider = segmenter.provider().name(),
+                model = model.id,
+                loaded_ms = started.elapsed().as_millis() as u64,
+                "segmenter ready"
+            );
+            Some(Arc::new(segmenter))
+        }
+        Err(err) => {
+            tracing::warn!(
+                target: "discodesk_engine",
+                error = %err,
+                "segmenter could not be opened; the scene will be empty"
+            );
+            None
+        }
     }
 }
 

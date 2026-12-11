@@ -95,6 +95,10 @@ Seven 8-bit planes at 320 wide (aspect-preserving, `320×204` for this wallpaper
 | `particle_safe` | dark, flat, low-attention | "sky detection" |
 | `protect` | detail and specular brightness, normalised to the image's own 90th-percentile edge magnitude | face/text detection |
 
+An eighth plane, `labels`, carries scene object ids (`0` = background). It is not one of the
+seven the renderer samples; it travels beside them in the result and the cache so the
+motion layer can adopt it without changing the wallpaper shader contract.
+
 Plus: dominant colours (4-bit-per-channel histogram, ties broken by bin index),
 mean luminance, contrast (std deviation), protected fraction and particle-safe
 fraction, and a confidence value. The heuristic caps that value at **65**; a real depth
@@ -108,7 +112,7 @@ resampled to the map grid (nearest neighbour, so an occlusion boundary is not bl
 into a slope) and becomes the `depth` plane; the heuristic is used only when no estimator
 is injected. A model that fails is not fatal: the heuristic plane is used, `method` and
 `depth.source` fall back to `heuristic`, and `meta.warnings` says which model failed and
-why. `PIPELINE_VERSION` is **4**; the model id and version remain part of the cache key,
+why. `PIPELINE_VERSION` is **5**; the depth and segmenter identities remain part of the cache key,
 so switching estimators never mixes outputs.
 
 Depth Anything V2 Small is wired in: `crates/dd-inference` opens the installed checkpoint on
@@ -135,11 +139,11 @@ a face.
 
 - **Location**: `%LOCALAPPDATA%\DiscoDesk\cache\analysis` (never in the repository).
 - **Key**: SHA-256 of the source bytes + pipeline version + settings fingerprint +
-  depth model id/version. Not the path, so moving a file still hits and two files
-  named `wallpaper.jpg` do not collide.
-- **Container**: magic `DDAA`, container version, pipeline version, metadata length,
-  payload length, JSON metadata, plane payload, SHA-256 over everything before the
-  checksum.
+  depth model id/version + segmenter model id/version. Not the path, so moving a file still
+  hits and two files named `wallpaper.jpg` do not collide.
+- **Container**: magic `DDAA`, container version (2), pipeline version, metadata length,
+  payload length, JSON metadata, eight planes (seven visual maps plus the scene label plane),
+  SHA-256 over everything before the checksum.
 - **Writes**: temporary file, `sync_all`, rename. A crash leaves a `.tmp`, never a
   half-entry.
 - **Reads**: magic, versions, declared lengths against the payload, checksum. Anything

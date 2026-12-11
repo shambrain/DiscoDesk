@@ -822,13 +822,19 @@ scene integration, Studio surfaces and desktop validation have not started.** Bi
   same image and rejected: its split export needed one decoder call per prompt (674-787 ms),
   and three coordinate conventions produced 0-2 degenerate proposals instead of masks that
   follow the prompt. Segmentation is not yet behind the analysis pipeline seam.
+- **Scene representation and Studio view implemented.** SlimSAM now implements
+  `dd_analysis::ObjectSegmenter`; proposals become a versioned scene (object records plus an
+  eighth label plane, cache container v2, segmenter identity in the cache key). Live engine
+  analysis of the reference wallpaper: `method=model`, `scene.source=model`,
+  `slimsam-77-uniform`, **7 objects**, no warnings, 1.48 s of compute including cold inference.
+  The Studio parses and lists the scene (id, confidence, area, mean depth, protection); 80
+  frontend tests pass.
 
 ### 13.3 Not done
 
 - No engine or Studio wiring: no download UI, no first-run acquisition, no progress display,
   no remove/update/rollback flow.
-- No scene representation yet: the proposal adapter is not wired into `dd-analysis`, masks are
-  not cached, labelled as objects, ordered by depth or shown in the Studio.
+- No layer assignment, semantic labels, manual mask editing or motion use of the scene yet.
 - No lighting intelligence, motion mapping or desktop validation for the AI path.
 - No user-visible provider or analysis-quality control; the model is used when installed.
 - `meta.warnings` is carried over IPC and rendered by the Studio, but no model failure has been
@@ -836,7 +842,7 @@ scene integration, Studio surfaces and desktop validation have not started.** Bi
 
 ### 13.4 Exact next task
 
-Add the segmentation adapter (SlimSAM-77 first, EfficientSAM-Ti as the measured alternative)
-behind a new `dd_analysis` object/segment seam, then build the scene representation (object
-records, masks, depth ordering, confidence and warnings) and render it in the Studio analysis
-workspace. Keep the depth path untouched; it is measured and working.
+Assign scene objects to foreground / middle / background layers from `meanDepth`, `areaFraction`
+and overlap, then let the renderer sample the label plane so motion can be bounded per object
+(the depth and segmentation paths are measured and should not be disturbed). After that, the
+Studio mask overlay and manual correction, and a session warm-up at startup.

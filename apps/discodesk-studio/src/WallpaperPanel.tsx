@@ -64,6 +64,7 @@ const initialAnalysis: AnalysisView = {
   label: 'No wallpaper selected',
   palette: [],
   warnings: [],
+  scene: { kind: 'none', objects: [] },
 };
 
 const initialRender: RenderView = {
@@ -333,6 +334,33 @@ export default function WallpaperPanel(): React.JSX.Element {
             <li key={warning}>{warning}</li>
           ))}
         </ul>
+      ) : null}
+
+      {analysis.scene.objects.length > 0 ? (
+        <section className="scene" aria-label="Scene objects">
+          <div className="scene__head">
+            <h3 className="scene__title">Scene objects</h3>
+            <span className="scene__source">
+              {analysis.scene.objects.length}
+              {analysis.scene.kind === 'model' && analysis.scene.modelId
+                ? ` · ${analysis.scene.modelId}`
+                : ''}
+            </span>
+          </div>
+          <ul className="scene__list">
+            {analysis.scene.objects.map((object) => (
+              <li className="scene__object" key={object.id}>
+                <span className="scene__id mono">#{object.id}</span>
+                <span className="scene__label">{object.label}</span>
+                <span className="scene__meta">
+                  {object.confidence}% · {(object.areaFraction * 100).toFixed(1)}% area · depth{' '}
+                  {object.meanDepth}
+                  {object.protected ? ' · protected' : ''}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </section>
       ) : null}
 
       {analysis.palette.length > 0 ? (
