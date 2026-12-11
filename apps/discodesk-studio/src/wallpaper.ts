@@ -57,20 +57,47 @@ export interface WallpaperView {
   hosting: boolean;
 }
 
+export type SceneLayer = 'foreground' | 'middle' | 'background' | 'uncertain';
+export type SceneMotion =
+  | 'eligible'
+  | 'protected'
+  | 'uncertainLayer'
+  | 'lowConfidence'
+  | 'sparseDepth'
+  | 'tooLarge';
+
 export interface SceneObjectView {
   id: number;
+  labelIndex: number;
   label: string;
   confidence: number;
   bbox: [number, number, number, number];
   areaFraction: number;
   meanDepth: number;
+  medianDepth: number;
+  depthP10: number;
+  depthP90: number;
+  depthCoverage: number;
   protected: boolean;
+  layer: SceneLayer;
+  layerConfidence: number;
+  motion: SceneMotion;
+  visible: boolean;
+}
+
+export interface SceneOcclusionView {
+  front: number;
+  back: number;
+  confidence: number;
+  resolved: boolean;
+  overlapFraction: number;
 }
 
 export interface SceneView {
   kind: 'model' | 'user' | 'none';
   modelId?: string;
   objects: SceneObjectView[];
+  occlusion: SceneOcclusionView[];
   /** A data-URL PNG of the cached label plane, when the engine sent one. */
   preview?: string;
 }
@@ -262,7 +289,7 @@ export function describeAnalysis(raw: unknown): AnalysisView {
       label: 'Analysis unavailable',
       palette: [],
       warnings: [],
-      scene: { kind: 'none', objects: [] },
+      scene: { kind: 'none', objects: [], occlusion: [] },
       detail: 'the engine returned no analysis object',
     };
   }
@@ -297,7 +324,7 @@ export function describeAnalysis(raw: unknown): AnalysisView {
               : 'Unknown analysis state',
     palette: [],
     warnings: [],
-    scene: { kind: 'none', objects: [] },
+    scene: { kind: 'none', objects: [], occlusion: [] },
     cache,
     loadMs: readNumber(raw, 'loadMs') ?? undefined,
     detail: error ?? undefined,
@@ -362,19 +389,63 @@ function readSceneObject(raw: Record<string, unknown>): SceneObjectView | undefi
   }
   return {
     id,
+    labelIndex: readNumber(raw, 'labelIndex') ?? id,
     label: typeof raw.label === 'string' ? raw.label : 'object',
     confidence: readNumber(raw, 'confidence') ?? 0,
     bbox: [left, top, right, bottom],
     areaFraction: readNumber(raw, 'areaFraction') ?? 0,
     meanDepth: readNumber(raw, 'meanDepth') ?? 0,
+    medianDepth: readNumber(raw, 'medianDepth') ?? readNumber(raw, 'meanDepth') ?? 0,
+    depthP10: readNumber(raw, 'depthP10') ?? 0,
+    depthP90: readNumber(raw, 'depthP90') ?? 0,
+    depthCoverage: readNumber(raw, 'depthCoverage') ?? 0,
     protected: raw.protected === true,
+    layer: readLayer(raw.layer),
+    layerConfidence: readNumber(raw, 'layerConfidence') ?? 0,
+    motion: readMotion(raw.motion),
+    visible: raw.visible !== false,
+  };
+}
+
+function readLayer(raw: unknown): SceneLayer {
+  return raw === 'foreground' || raw === 'middle' || raw === 'background' || raw === 'uncertain'
+    ? raw
+    : 'uncertain';
+}
+
+function readMotion(raw: unknown): SceneMotion {
+  return raw === 'eligible' ||
+    raw === 'protected' ||
+    raw === 'uncertainLayer' ||
+    raw === 'lowConfidence' ||
+    raw === 'sparseDepth' ||
+    raw === 'tooLarge'
+    ? raw
+    : 'uncertainLayer';
+}
+
+function readOcclusion(raw: unknown): SceneOcclusionView | undefined {
+  if (!isRecord(raw)) {
+    return undefined;
+  }
+  const front = readNumber(raw, 'front');
+  const back = readNumber(raw, 'back');
+  if (front === null || back === null || front === back) {
+    return undefined;
+  }
+  return {
+    front,
+    back,
+    confidence: readNumber(raw, 'confidence') ?? 0,
+    resolved: raw.resolved === true,
+    overlapFraction: readNumber(raw, 'overlapFraction') ?? 0,
   };
 }
 
 /** Validates the scene the engine produced. An unknown source is shown as `none`. */
 export function readScene(raw: unknown): SceneView {
   if (!isRecord(raw)) {
-    return { kind: 'none', objects: [] };
+    return { kind: 'none', objects: [], occlusion: [] };
   }
   const source = raw.source;
   const kind = source === 'model' || source === 'user' ? source : 'none';
@@ -385,10 +456,17 @@ export function readScene(raw: unknown): SceneView {
         .filter((object): object is SceneObjectView => object !== undefined)
         .slice(0, 255)
     : [];
+  const occlusion = Array.isArray(raw.occlusion)
+    ? raw.occlusion
+        .map(readOcclusion)
+        .filter((edge): edge is SceneOcclusionView => edge !== undefined)
+        .slice(0, 512)
+    : [];
   return {
     kind,
     modelId: typeof raw.modelId === 'string' && raw.modelId.length > 0 ? raw.modelId : undefined,
     objects,
+    occlusion,
   };
 }
 

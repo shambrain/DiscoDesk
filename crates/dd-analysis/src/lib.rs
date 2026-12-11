@@ -49,6 +49,7 @@ pub use pipeline::{
     AnalysisWork, CacheMode, CacheStatus, DepthEstimator, PIPELINE_VERSION, SourceInfo,
 };
 pub use scene::{
-    MAX_SCENE_OBJECTS, ObjectMask, ObjectSegmenter, SCENE_VERSION, SceneMeta, SceneObject,
+    DEPTH_INVALID, MAX_OCCLUSION_OBJECTS, MAX_SCENE_OBJECTS, MIN_DEPTH_SPREAD, MotionState,
+    ObjectMask, ObjectSegmenter, Occlusion, SCENE_VERSION, SceneLayer, SceneMeta, SceneObject,
     SceneSource, base64_encode, build_scene, labels_png,
 };

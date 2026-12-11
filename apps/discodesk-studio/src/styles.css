@@ -918,3 +918,33 @@ body {
   border-radius: 8px;
   background: #08080c;
 }
+
+.scene__layer {
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  padding: 0.05rem 0.4rem;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  color: var(--muted);
+}
+
+.scene__layer--foreground {
+  color: var(--primary);
+  border-color: var(--primary);
+}
+
+.scene__layer--uncertain {
+  border-style: dashed;
+}
+
+.scene__motion {
+  font-size: 0.75rem;
+  color: var(--muted);
+}
+
+.scene__occlusion {
+  margin: 0.4rem 0 0;
+  font-size: 0.75rem;
+  color: var(--muted);
+}

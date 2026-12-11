@@ -142,35 +142,73 @@ columns). That is evidence of plausibility, not an IoU score against annotations
 
 ## 8. The scene representation
 
-The pipeline turns proposals into a versioned scene, not just a mask list:
+The pipeline turns proposals into a versioned scene, not just a mask list. Schema version 2:
 
 ```jsonc
 "scene": {
-  "version": 1,
+  "version": 2,
   "source": "model",            // model | user | none
   "modelId": "slimsam-77-uniform",
   "modelVersion": "5850ab45...",
   "objects": [{
-    "id": 1, "label": "object", // class-agnostic until a classifier exists
+    "id": 1,                    // stable identity, not a texture index
+    "labelIndex": 1,            // the value painted into the label plane
+    "label": "object",          // class-agnostic until a classifier exists
     "confidence": 96,
     "bbox": [0, 32, 320, 180],
     "areaFraction": 0.388,
-    "meanDepth": 150,           // mean relative depth over the mask, 255 = nearer
-    "protected": false,         // most of the mask is detail the motion layer must keep still
+    "meanDepth": 150,           // valid mask samples only; 0 = no evidence
+    "medianDepth": 154,         // robust statistics
+    "depthP10": 88, "depthP90": 212,
+    "depthCoverage": 99,        // percent of mask pixels with depth evidence
+    "protected": false,
+    "layer": "foreground",      // foreground | middle | background | uncertain
+    "layerConfidence": 78,
+    "motion": "eligible",       // eligible | protected | uncertainLayer |
+                                // lowConfidence | sparseDepth | tooLarge
+    "visible": true,
     "source": "model"
+  }],
+  "occlusion": [{
+    "front": 2, "back": 1,      // measured front-to-back order
+    "confidence": 74,
+    "resolved": true,           // false = overlap reported, order not decided
+    "overlapFraction": 0.18
   }]
 }
 ```
 
-- Object ids `1..=255` are painted into an eighth analysis plane (`labels`), `0` for
-  background. The renderer's seven-plane contract is unchanged: the label plane travels beside
-  the maps in the result and the cache, so the renderer can adopt it without a shader change.
+### Depth convention
+
+`0` means **no depth evidence**; `1..=255` is relative inverse depth, larger = nearer. It is
+never metric distance and never comparable between unrelated images. Every object statistic is
+computed over valid samples only and reports `depthCoverage`, so a plane of zeros produces
+`uncertain` layers instead of a confident wrong order. A global spread (p95 − p05) below 24 is
+treated as "no usable ordering".
+
+### Layer assignment
+
+Layers are compositing/motion layers, not semantic classes. An object is placed by its median
+depth relative to the scene's interquartile centre: at least one margin (12% of the p05–p95
+spread, minimum 10) nearer is `foreground`, the same amount farther is `background`, otherwise
+`middle`. A region covering more than 55% of the frame is the environment: it is `background`
+unless it sits at the near extreme (p95 − margin). Area is never used to promote an object to a
+nearer layer. Missing, flat or sparse depth (`coverage < 35`) is `uncertain`.
+
+### Label-plane contract
+
+- `0` is background; `1..=255` is a **label index**, mapped to a stable id by
+  `SceneObject.labelIndex`. Stable ids are `u16` and are not assumed to fit in a texture.
+- Sampling is nearest-neighbour only: a label index must never be interpolated.
+- Contested pixels are owned deterministically by mask confidence, then nearer median depth,
+  then smaller area, then lower id. The result does not depend on proposal-array order.
+- The overlap graph is built from a single per-pixel coverage pass, compares object medians,
+  reports `resolved: false` when evidence is weak, and is kept acyclic by a
+  confidence-ordered insertion pass.
+
 - The cache container is version 2 with eight planes; the cache key includes the segmenter id
   and version, so installing or swapping a segmenter cannot reuse an old scene.
 - A failing segmenter is a warning plus an empty scene, never a failed analysis.
-- Proposals are painted in order (highest confidence first); contested pixels belong to the
-  first proposal. `meanDepth` and `protected` are sampled from the depth and protection planes,
-  which is what the motion layer will use to bound movement.
 - The engine also sends a PNG of the label plane (`scenePreview`, a base64 data URL, ~10 KB at
   320x204) and the Studio renders it above the object list. Measured: 9,946 base64 bytes for
   7 objects on the reference wallpaper.
@@ -183,13 +221,12 @@ compute. That figure includes the segmenter's cold inference; the probe's warm f
 launch pays that cost once.
 
 Large proposals are background regions (one covers 80% of the frame); the scene reports them
-honestly rather than pretending they are foreground subjects. Layer assignment (foreground /
-middle / background) is the next step, not something the current scene claims.
+honestly rather than pretending they are foreground subjects.
 
 ## 9. Not done
 
-- Layer assignment (foreground / middle / background) and any motion use of the scene; the
-  renderer does not sample the label plane yet.
+- Per-object rendering: the renderer does not sample the label plane yet, so layer assignment
+  is reported and editable data, not yet visible motion.
 - Semantic labels: every object is `"object"`; no classifier has been selected or licensed.
 - Manual mask correction, object selection and mask overlays in the Studio. The panel lists the
   scene objects with confidence, area, depth and protection, but there is no editing yet.

@@ -114,14 +114,27 @@ describe('describeAnalysis', () => {
           objects: [
             {
               id: 1,
+              labelIndex: 1,
               label: 'object',
               confidence: 88,
               bbox: [2, 1, 6, 3],
               areaFraction: 0.25,
               meanDepth: 200,
+              medianDepth: 205,
+              depthP10: 190,
+              depthP90: 210,
+              depthCoverage: 96,
               protected: false,
+              layer: 'foreground',
+              layerConfidence: 81,
+              motion: 'eligible',
+              visible: true,
             },
             { id: 0, bbox: 'nope' },
+          ],
+          occlusion: [
+            { front: 2, back: 1, confidence: 74, resolved: true, overlapFraction: 0.18 },
+            { front: 3, back: 3 },
           ],
         },
       },
@@ -132,6 +145,34 @@ describe('describeAnalysis', () => {
     const object = view.scene.objects[0];
     expect(object?.bbox).toEqual([2, 1, 6, 3]);
     expect(object?.meanDepth).toBe(200);
+    expect(object?.medianDepth).toBe(205);
+    expect(object?.layer).toBe('foreground');
+    expect(object?.motion).toBe('eligible');
+    expect(view.scene.occlusion).toHaveLength(1);
+    expect(view.scene.occlusion[0]?.front).toBe(2);
+  });
+
+  it('falls back to an uncertain layer and static motion for unknown values', () => {
+    const view = describeAnalysis({
+      state: 'ready',
+      analysis: {
+        scene: {
+          source: 'model',
+          objects: [
+            {
+              id: 1,
+              bbox: [0, 0, 2, 2],
+              layer: 'something-new',
+              motion: 'teleporting',
+            },
+          ],
+        },
+      },
+    });
+    expect(view.scene.objects[0]?.layer).toBe('uncertain');
+    expect(view.scene.objects[0]?.motion).toBe('uncertainLayer');
+    expect(view.scene.objects[0]?.visible).toBe(true);
+    expect(view.scene.occlusion).toEqual([]);
   });
 
   it('accepts only a real PNG preview and ignores anything else', () => {

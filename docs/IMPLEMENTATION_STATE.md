@@ -829,6 +829,17 @@ scene integration, Studio surfaces and desktop validation have not started.** Bi
   `slimsam-77-uniform`, **7 objects**, no warnings, 1.48 s of compute including cold inference.
   The Studio parses and lists the scene (id, confidence, area, mean depth, protection); 80
   frontend tests pass.
+- **Scene contract v2 (BUILD A).** The scene now carries the canonical depth convention
+  (`0` = no evidence, `1..=255` far..near), robust per-object statistics (median, p10, p90,
+  valid-pixel coverage), deterministic label ownership by confidence → depth → area → id,
+  a measured and acyclic overlap graph, and foreground/middle/background/uncertain layers with
+  a layer confidence. Motion eligibility is an explicit enum (`eligible`, `protected`,
+  `uncertainLayer`, `lowConfidence`, `sparseDepth`, `tooLarge`) so the Studio can say why an
+  object will not move. `PIPELINE_VERSION` is 6. 78 `dd-analysis` tests pass, including
+  ownership independence from proposal order, uncertain depth, demotion of large regions,
+  resolved and unresolved overlaps, and a cycle check on the occlusion graph. The Studio shows
+  layer, depth quantiles, coverage, motion state and the resolved-overlap count (82 frontend
+  tests).
 
 ### 13.3 Not done
 

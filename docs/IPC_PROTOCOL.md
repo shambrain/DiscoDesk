@@ -324,14 +324,21 @@ feature frames to its own renderer in-process.
     "confidence": 92,
     "warnings": [],
     "scene": {
-      "version": 1,
+      "version": 2,
       "source": "model",              // model | user | none
       "modelId": "slimsam-77-uniform",
       "modelVersion": "5850ab45...",
       "objects": [
-        { "id": 1, "label": "object", "confidence": 96,
+        { "id": 1, "labelIndex": 1, "label": "object", "confidence": 96,
           "bbox": [0, 32, 320, 180], "areaFraction": 0.388,
-          "meanDepth": 150, "protected": false, "source": "model" }
+          "meanDepth": 150, "medianDepth": 154, "depthP10": 88, "depthP90": 212,
+          "depthCoverage": 99, "protected": false,
+          "layer": "foreground", "layerConfidence": 78,
+          "motion": "eligible", "visible": true, "source": "model" }
+      ],
+      "occlusion": [
+        { "front": 2, "back": 1, "confidence": 74, "resolved": true,
+          "overlapFraction": 0.18 }
       ]
     },
     "scenePreview": "data:image/png;base64,iVBORw0...",  // label plane preview, or null

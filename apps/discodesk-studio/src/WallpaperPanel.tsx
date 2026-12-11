@@ -36,8 +36,44 @@ import {
   type PreviewView,
   type RenderSettings,
   type RenderView,
+  type SceneLayer,
+  type SceneMotion,
   type WallpaperView,
 } from './wallpaper';
+
+/** Human text for a compositing layer. These are motion layers, not semantic classes. */
+function layerLabel(layer: SceneLayer): string {
+  switch (layer) {
+    case 'foreground':
+      return 'foreground';
+    case 'middle':
+      return 'middle';
+    case 'background':
+      return 'background';
+    default:
+      return 'layer uncertain';
+  }
+}
+
+/** Why an object is or is not allowed to move. */
+function motionLabel(motion: SceneMotion): string {
+  switch (motion) {
+    case 'eligible':
+      return 'can move';
+    case 'protected':
+      return 'protected';
+    case 'uncertainLayer':
+      return 'static: layer uncertain';
+    case 'lowConfidence':
+      return 'static: weak mask';
+    case 'sparseDepth':
+      return 'static: little depth';
+    case 'tooLarge':
+      return 'static: too large';
+    default:
+      return 'static';
+  }
+}
 
 /** How often analysis, renderer and discovery are refreshed. */
 const SLOW_POLL_MS = 1000;
@@ -64,7 +100,7 @@ const initialAnalysis: AnalysisView = {
   label: 'No wallpaper selected',
   palette: [],
   warnings: [],
-  scene: { kind: 'none', objects: [] },
+  scene: { kind: 'none', objects: [], occlusion: [] },
 };
 
 const initialRender: RenderView = {
@@ -352,14 +388,24 @@ export default function WallpaperPanel(): React.JSX.Element {
               <li className="scene__object" key={object.id}>
                 <span className="scene__id mono">#{object.id}</span>
                 <span className="scene__label">{object.label}</span>
+                <span className={`scene__layer scene__layer--${object.layer}`}>
+                  {layerLabel(object.layer)}
+                </span>
                 <span className="scene__meta">
                   {object.confidence}% · {(object.areaFraction * 100).toFixed(1)}% area · depth{' '}
-                  {object.meanDepth}
-                  {object.protected ? ' · protected' : ''}
+                  {object.medianDepth} ({object.depthP10}–{object.depthP90}) ·{' '}
+                  {object.depthCoverage}% valid
                 </span>
+                <span className="scene__motion">{motionLabel(object.motion)}</span>
               </li>
             ))}
           </ul>
+          {analysis.scene.occlusion.length > 0 ? (
+            <p className="scene__occlusion">
+              {analysis.scene.occlusion.filter((edge) => edge.resolved).length} of{' '}
+              {analysis.scene.occlusion.length} overlaps resolved by depth
+            </p>
+          ) : null}
         </section>
       ) : null}
 

@@ -47,7 +47,9 @@ pub use crate::heuristic::DepthEstimator;
 ///     result may report confidence above the heuristic's cap.
 /// v5: object segmentation produces a scene (object records plus a label plane); the cache
 ///     payload carries eight planes and the cache key includes the segmenter identity.
-pub const PIPELINE_VERSION: u32 = 5;
+/// v6: the scene carries robust depth statistics, deterministic label ownership, an overlap
+///     graph and foreground/middle/background assignment; depth `0` means "no evidence".
+pub const PIPELINE_VERSION: u32 = 6;
 
 /// Refuse sources larger than this on disk.
 ///
