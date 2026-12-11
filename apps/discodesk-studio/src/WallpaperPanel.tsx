@@ -397,6 +397,11 @@ export default function WallpaperPanel(): React.JSX.Element {
                   {object.depthCoverage}% valid
                 </span>
                 <span className="scene__motion">{motionLabel(object.motion)}</span>
+                {object.extracted === false && object.motion === 'eligible' ? (
+                  <span className="scene__extraction">
+                    not extracted: {object.extractionReason || 'no cutout'}
+                  </span>
+                ) : null}
               </li>
             ))}
           </ul>
@@ -404,6 +409,14 @@ export default function WallpaperPanel(): React.JSX.Element {
             <p className="scene__occlusion">
               {analysis.scene.occlusion.filter((edge) => edge.resolved).length} of{' '}
               {analysis.scene.occlusion.length} overlaps resolved by depth
+            </p>
+          ) : null}
+          {analysis.composite ? (
+            <p className="scene__occlusion">
+              {analysis.composite.layers} cutout{analysis.composite.layers === 1 ? '' : 's'} ·{' '}
+              {(analysis.composite.holeFraction * 100).toFixed(1)}% reconstructed · static error{' '}
+              {analysis.composite.staticMeanError.toFixed(1)} (outside band{' '}
+              {analysis.composite.staticOutsideMaxError})
             </p>
           ) : null}
         </section>

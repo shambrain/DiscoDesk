@@ -49,7 +49,15 @@ pub use crate::heuristic::DepthEstimator;
 ///     payload carries eight planes and the cache key includes the segmenter identity.
 /// v6: the scene carries robust depth statistics, deterministic label ownership, an overlap
 ///     graph and foreground/middle/background assignment; depth `0` means "no evidence".
-pub const PIPELINE_VERSION: u32 = 6;
+/// v7: segmentation runs at a bounded detail resolution (long edge 1024) and the result
+///     carries a detail label plane for compositing; the cache payload has nine planes.
+pub const PIPELINE_VERSION: u32 = 7;
+
+/// Long edge of the detail label plane used for compositing.
+///
+/// The segmenter's decoder grid is 256, so a 1024-wide plane keeps the mask's own fidelity
+/// without paying for a full-resolution plane.
+pub const DETAIL_MAX_EDGE: u32 = 1024;
 
 /// Refuse sources larger than this on disk.
 ///
@@ -178,6 +186,10 @@ pub struct AnalysisMeta {
     pub maps_width: u32,
     /// Height of the analysis maps.
     pub maps_height: u32,
+    /// Width of the detail label plane used for compositing.
+    pub detail_width: u32,
+    /// Height of the detail label plane used for compositing.
+    pub detail_height: u32,
     /// Wall-clock time spent decoding and building maps.
     pub analysis_micros: u64,
 }
@@ -190,9 +202,11 @@ pub struct AnalysisResult {
     pub meta: AnalysisMeta,
     /// The planes, at `meta.maps_width` x `meta.maps_height`.
     pub maps: VisualMaps,
-    /// Object ids per map pixel, `0` for background. Separate from `maps` so the renderer''s
-    /// seven-plane contract is unchanged.
+    /// Object label indices per map pixel, `0` for background. Separate from `maps` so the
+    /// renderer's seven-plane contract is unchanged.
     pub labels: MapPlane,
+    /// The same ownership at a bounded detail resolution, for object edges at display size.
+    pub detail: MapPlane,
 }
 
 impl AnalysisResult {
@@ -207,6 +221,10 @@ impl AnalysisResult {
         }) && self.labels.width == self.meta.maps_width
             && self.labels.height == self.meta.maps_height
             && self.labels.data.len() == expected
+            && self.detail.width == self.meta.detail_width
+            && self.detail.height == self.meta.detail_height
+            && self.detail.data.len()
+                == (self.meta.detail_width as usize) * (self.meta.detail_height as usize)
     }
 }
 
@@ -556,25 +574,54 @@ impl AnalysisPipeline {
             if model_used { 92.0 } else { 65.0 },
         );
 
-        // Objects are proposed at the map size from the full decoded image. A failed
-        // segmenter leaves an empty scene plus a warning; it never blocks the wallpaper.
-        let (scene, labels) = match &self.segmenter {
+        // Objects are proposed once at a bounded detail resolution (the decoder's own grid
+        // is far coarser than the wallpaper, so asking for map width would throw away edge
+        // detail for free). The map-resolution masks are derived by nearest downsampling for
+        // the scene statistics; the detail masks produce the detail label plane the renderer
+        // and compositor sample.
+        let detail_width = decoded.width.min(DETAIL_MAX_EDGE);
+        let detail_height = ((u64::from(decoded.height) * u64::from(detail_width))
+            / u64::from(decoded.width.max(1)))
+        .max(1) as u32;
+        let (scene, labels, detail) = match &self.segmenter {
             Some(segmenter) => match segmenter.segment(
                 &decoded.rgb,
                 decoded.width,
                 decoded.height,
-                map_width,
-                map_height,
+                detail_width,
+                detail_height,
             ) {
-                Ok(masks) => build_scene(
-                    &masks,
-                    &maps.depth,
-                    &maps.protect,
-                    map_width,
-                    map_height,
-                    segmenter.model_id(),
-                    segmenter.model_version(),
-                ),
+                Ok(detail_masks) => {
+                    let map_masks: Vec<crate::scene::ObjectMask> = detail_masks
+                        .iter()
+                        .map(|mask| crate::scene::ObjectMask {
+                            mask: downsample_mask(
+                                &mask.mask,
+                                detail_width,
+                                detail_height,
+                                map_width,
+                                map_height,
+                            ),
+                            confidence: mask.confidence,
+                        })
+                        .collect();
+                    let (scene, labels) = build_scene(
+                        &map_masks,
+                        &maps.depth,
+                        &maps.protect,
+                        map_width,
+                        map_height,
+                        segmenter.model_id(),
+                        segmenter.model_version(),
+                    );
+                    let detail = crate::scene::paint_labels(
+                        &detail_masks,
+                        &scene.objects,
+                        detail_width,
+                        detail_height,
+                    );
+                    (scene, labels, detail)
+                }
                 Err(err) => {
                     warnings.push(format!(
                         "the segmentation model {} did not produce objects ({err}); the scene is empty",
@@ -583,12 +630,14 @@ impl AnalysisPipeline {
                     (
                         SceneMeta::empty(SceneSource::None, "", ""),
                         SceneMeta::empty_labels(map_width, map_height),
+                        SceneMeta::empty_labels(detail_width, detail_height),
                     )
                 }
             },
             None => (
                 SceneMeta::empty(SceneSource::None, "", ""),
                 SceneMeta::empty_labels(map_width, map_height),
+                SceneMeta::empty_labels(detail_width, detail_height),
             ),
         };
 
@@ -632,10 +681,13 @@ impl AnalysisPipeline {
                 particle_safe_fraction,
                 maps_width: map_width,
                 maps_height: map_height,
+                detail_width,
+                detail_height,
                 analysis_micros: 0,
             },
             maps,
             labels,
+            detail,
         };
 
         AnalysisResult {
@@ -707,6 +759,52 @@ fn read_source(path: &Path) -> Result<Vec<u8>, AnalysisError> {
         return Err(AnalysisError::SourceChanged);
     }
     Ok(bytes)
+}
+
+/// Nearest/max downsampling of a binary mask to the map grid.
+///
+/// Max-pooling over the source cell, not point sampling: a thin wheel spoke or a railing must
+/// not disappear from the statistics just because the map grid lands between its pixels.
+fn downsample_mask(mask: &[u8], width: u32, height: u32, to_width: u32, to_height: u32) -> Vec<u8> {
+    let count = (to_width as usize) * (to_height as usize);
+    if width == 0 || height == 0 || to_width == 0 || to_height == 0 {
+        return vec![0; count];
+    }
+    if mask.len() != (width as usize) * (height as usize) {
+        return vec![0; count];
+    }
+    if width == to_width && height == to_height {
+        return mask.to_vec();
+    }
+    let mut out = vec![0_u8; count];
+    for y in 0..to_height {
+        let y0 = (u64::from(y) * u64::from(height) / u64::from(to_height)) as u32;
+        let y1 = (((u64::from(y) + 1) * u64::from(height) / u64::from(to_height)) as u32)
+            .max(y0 + 1)
+            .min(height);
+        for x in 0..to_width {
+            let x0 = (u64::from(x) * u64::from(width) / u64::from(to_width)) as u32;
+            let x1 = (((u64::from(x) + 1) * u64::from(width) / u64::from(to_width)) as u32)
+                .max(x0 + 1)
+                .min(width);
+            let mut any = false;
+            for sy in y0..y1 {
+                for sx in x0..x1 {
+                    if mask[(sy * width + sx) as usize] > 0 {
+                        any = true;
+                        break;
+                    }
+                }
+                if any {
+                    break;
+                }
+            }
+            if any {
+                out[(y * to_width + x) as usize] = 1;
+            }
+        }
+    }
+    out
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
@@ -783,6 +881,7 @@ fn encode_entry(result: &AnalysisResult) -> Result<CachedEntry, AnalysisError> {
         payload.extend_from_slice(&plane.data);
     }
     payload.extend_from_slice(&result.labels.data);
+    payload.extend_from_slice(&result.detail.data);
     Ok(CachedEntry {
         pipeline_version: PIPELINE_VERSION,
         metadata,
@@ -814,17 +913,26 @@ fn decode_entry(entry: &CachedEntry) -> Result<AnalysisResult, AnalysisError> {
             "metadata declares an empty map".to_owned(),
         ));
     }
+    if meta.detail_width == 0 || meta.detail_height == 0 {
+        return Err(AnalysisError::CacheRejected(
+            "metadata declares an empty detail plane".to_owned(),
+        ));
+    }
 
     let plane_len = meta.maps_width as usize * meta.maps_height as usize;
+    let detail_len = meta.detail_width as usize * meta.detail_height as usize;
     let expected = plane_len
         .checked_mul(8)
+        .and_then(|total| total.checked_add(detail_len))
         .ok_or_else(|| AnalysisError::CacheRejected("plane size overflow".to_owned()))?;
     if entry.payload.len() != expected {
         return Err(AnalysisError::CacheRejected(format!(
-            "payload is {} bytes, {expected} expected for {}x{}",
+            "payload is {} bytes, {expected} expected for {}x{} + detail {}x{}",
             entry.payload.len(),
             meta.maps_width,
-            meta.maps_height
+            meta.maps_height,
+            meta.detail_width,
+            meta.detail_height
         )));
     }
 
@@ -850,8 +958,18 @@ fn decode_entry(entry: &CachedEntry) -> Result<AnalysisResult, AnalysisError> {
         protect: next()?,
     };
     let labels = next()?;
+    let detail = MapPlane {
+        width: meta.detail_width,
+        height: meta.detail_height,
+        data: entry.payload[entry.payload.len() - detail_len..].to_vec(),
+    };
 
-    let result = AnalysisResult { meta, maps, labels };
+    let result = AnalysisResult {
+        meta,
+        maps,
+        labels,
+        detail,
+    };
     if !result.is_consistent() {
         return Err(AnalysisError::CacheRejected(
             "a plane does not match the declared map size".to_owned(),
@@ -1080,10 +1198,13 @@ mod tests {
                 scene: SceneMeta::empty(SceneSource::None, "", ""),
                 maps_width: 4,
                 maps_height: 4,
+                detail_width: 4,
+                detail_height: 4,
                 analysis_micros: 0,
             },
             maps: build_maps(&[9_u8; 4 * 4 * 3], 4, 4),
             labels: SceneMeta::empty_labels(4, 4),
+            detail: SceneMeta::empty_labels(4, 4),
         };
         let mut entry = encode_entry(&result).expect("encode");
         entry.pipeline_version = PIPELINE_VERSION + 1;
@@ -1115,10 +1236,13 @@ mod tests {
                 scene: SceneMeta::empty(SceneSource::None, "", ""),
                 maps_width: 8,
                 maps_height: 8,
+                detail_width: 8,
+                detail_height: 8,
                 analysis_micros: 0,
             },
             maps: build_maps(&[9_u8; 8 * 8 * 3], 8, 8),
             labels: SceneMeta::empty_labels(8, 8),
+            detail: SceneMeta::empty_labels(8, 8),
         };
         let mut entry = encode_entry(&result).expect("encode");
         entry.payload.truncate(64);
@@ -1304,6 +1428,25 @@ mod tests {
         let second = pipeline.analyze_file(&path).expect("cached");
         assert_eq!(second.cache, CacheStatus::Hit);
         assert_eq!(second.result.labels.data, first.result.labels.data);
+        assert_eq!(second.result.meta.scene, first.result.meta.scene);
+    }
+
+    #[test]
+    fn segmentation_runs_at_detail_resolution_and_the_detail_plane_is_cached() {
+        let root = TempRoot::new("detail-plane");
+        let pipeline = segmented_pipeline(&root, false);
+        let path = root.write("wide.png", &png(1200, 300));
+        let first = pipeline.analyze_file(&path).expect("analysis");
+        assert_eq!(first.cache, CacheStatus::Miss);
+        assert_eq!(first.result.meta.detail_width, 1024);
+        assert_eq!(first.result.meta.detail_height, 256);
+        assert_eq!(first.result.detail.width, 1024);
+        assert_eq!(first.result.detail.height, 256);
+        assert!(first.result.detail.data.contains(&1));
+
+        let second = pipeline.analyze_file(&path).expect("cached");
+        assert_eq!(second.cache, CacheStatus::Hit);
+        assert_eq!(second.result.detail.data, first.result.detail.data);
         assert_eq!(second.result.meta.scene, first.result.meta.scene);
     }
 

@@ -346,8 +346,27 @@ feature frames to its own renderer in-process.
     "luminanceMean": 0.329, "contrast": 0.141,
     "protectedFraction": 0.205, "particleSafeFraction": 0.444,
     "mapsWidth": 320, "mapsHeight": 204,
-    "analysisMicros": 13130, "pipelineVersion": 5
+    "detailWidth": 1024, "detailHeight": 576,
+    "analysisMicros": 13130, "pipelineVersion": 7
   }
+}
+```
+
+`composite` reports the extraction and background reconstruction the engine built for this
+wallpaper (omitted when it could not be built):
+
+```json
+"composite": {
+  "holeFraction": 0.141,          // share of the frame removed and reconstructed
+  "staticMeanError": 0.03,        // mean per-channel error of static recomposition
+  "staticMaxError": 69,
+  "staticOutsideMaxError": 0,     // exact outside the feathered band
+  "buildMicros": 287200,
+  "layers": 6,
+  "objects": [
+    { "id": 1, "extracted": false, "areaFraction": 0.797, "holeFraction": 0,
+      "reason": "the object covers too much of the frame" }
+  ]
 }
 ```
 

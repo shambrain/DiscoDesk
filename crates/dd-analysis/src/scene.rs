@@ -435,7 +435,7 @@ pub fn build_scene(
 
     // 1. Evidence, one pass per proposal.
     let mut evidence = Vec::with_capacity(masks.len().min(MAX_SCENE_OBJECTS));
-    for proposal in masks.iter().take(MAX_SCENE_OBJECTS) {
+    for (index, proposal) in masks.iter().take(MAX_SCENE_OBJECTS).enumerate() {
         if proposal.mask.len() != count {
             continue;
         }
@@ -463,7 +463,7 @@ pub fn build_scene(
         if stats.area == 0 {
             continue;
         }
-        evidence.push((proposal.confidence, stats));
+        evidence.push((index + 1, proposal.confidence, stats));
     }
 
     if evidence.is_empty() {
@@ -477,7 +477,7 @@ pub fn build_scene(
     let scene_depth = SceneDepth::measure(depth);
     let margin = (scene_depth.spread * 0.12).max(10.0);
     let mut objects = Vec::with_capacity(evidence.len());
-    for (index, (confidence, stats)) in evidence.iter().enumerate() {
+    for (proposal_index, confidence, stats) in &evidence {
         let median = stats.median_depth();
         let (layer, layer_confidence) = assign_layer(
             &scene_depth,
@@ -497,8 +497,8 @@ pub fn build_scene(
             area_fraction,
         );
         objects.push(SceneObject {
-            id: (index + 1) as u16,
-            label_index: (index + 1) as u8,
+            id: *proposal_index as u16,
+            label_index: *proposal_index as u8,
             label: "object".to_owned(),
             confidence: *confidence,
             bbox: stats.bbox,
@@ -532,11 +532,7 @@ pub fn build_scene(
             objects,
             occlusion,
         },
-        MapPlane {
-            width: map_width,
-            height: map_height,
-            data: labels,
-        },
+        labels,
     )
 }
 
@@ -600,13 +596,18 @@ fn motion_state(
 }
 
 /// Paints label indices into a plane with deterministic, confidence-ordered ownership.
-fn paint_labels(
+///
+/// Used for both the analysis-resolution label plane and the higher-resolution detail plane:
+/// the same objects and the same priority order produce the same ownership at any resolution,
+/// so the renderer's texture and the cached metadata cannot disagree about who owns a pixel.
+#[must_use]
+pub fn paint_labels(
     masks: &[ObjectMask],
     objects: &[SceneObject],
-    map_width: u32,
-    map_height: u32,
-) -> Vec<u8> {
-    let count = (map_width as usize) * (map_height as usize);
+    width: u32,
+    height: u32,
+) -> MapPlane {
+    let count = (width as usize) * (height as usize);
     let mut labels = vec![0_u8; count];
 
     // Ownership priority: higher confidence, then nearer median depth, then smaller area,
@@ -641,7 +642,11 @@ fn paint_labels(
             }
         }
     }
-    labels
+    MapPlane {
+        width,
+        height,
+        data: labels,
+    }
 }
 
 /// Builds the overlap graph, comparing depth inside each overlap region.

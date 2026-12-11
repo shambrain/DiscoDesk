@@ -39,7 +39,7 @@ use crate::error::AnalysisError;
 /// Container magic.
 const MAGIC: &[u8; 4] = b"DDAA";
 /// Container format version, independent of the analysis pipeline version.
-const CONTAINER_VERSION: u32 = 1;
+const CONTAINER_VERSION: u32 = 2;
 
 /// Default cache budget: 256 MiB.
 pub const DEFAULT_BUDGET_BYTES: u64 = 256 * 1024 * 1024;

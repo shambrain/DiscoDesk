@@ -30,6 +30,7 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 
 pub mod cache;
+pub mod composite;
 pub mod decode;
 pub mod error;
 pub mod heuristic;
@@ -38,6 +39,9 @@ pub mod pipeline;
 pub mod scene;
 
 pub use cache::{AnalysisCache, CachedEntry, DEFAULT_BUDGET_BYTES};
+pub use composite::{
+    MAX_HOLE_FRACTION, ObjectLayer, ObjectQuality, SceneComposite, build_composite, quality_by_id,
+};
 pub use decode::{DecodedImage, MAX_SOURCE_PIXELS, check_pixel_budget, decode};
 pub use error::AnalysisError;
 pub use heuristic::LuminanceHeuristic;
@@ -46,7 +50,8 @@ pub use maps::{
 };
 pub use pipeline::{
     AnalysisMethod, AnalysisOutcome, AnalysisPipeline, AnalysisResult, AnalysisSettings,
-    AnalysisWork, CacheMode, CacheStatus, DepthEstimator, PIPELINE_VERSION, SourceInfo,
+    AnalysisWork, CacheMode, CacheStatus, DETAIL_MAX_EDGE, DepthEstimator, PIPELINE_VERSION,
+    SourceInfo,
 };
 pub use scene::{
     DEPTH_INVALID, MAX_OCCLUSION_OBJECTS, MAX_SCENE_OBJECTS, MIN_DEPTH_SPREAD, MotionState,

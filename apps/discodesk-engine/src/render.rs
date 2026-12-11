@@ -131,6 +131,7 @@ struct ReadyWallpaper {
     result: AnalysisResult,
     maps: RenderMaps,
     image: SourceImage,
+    composite: Option<dd_analysis::SceneComposite>,
     cache: CacheStatus,
     cache_key: String,
 }
@@ -159,6 +160,7 @@ struct Inner {
     renderer_failures: u32,
     wallpaper: Option<LoadedWallpaper>,
     analysis: Option<AnalysisResult>,
+    composite: Option<dd_analysis::SceneComposite>,
     maps_size: (u32, u32),
     response: VisualResponse,
     last_render: Option<Instant>,
@@ -230,6 +232,7 @@ impl RenderService {
                 renderer_failures: 0,
                 wallpaper: None,
                 analysis: None,
+                composite: None,
                 maps_size: (0, 0),
                 response: VisualResponse::default(),
                 last_render: None,
@@ -377,13 +380,42 @@ impl RenderService {
                                 work.decoded.height,
                                 &work.decoded.rgb,
                             ) {
-                                Ok(image) => JobOutcome::Ready(Box::new(ReadyWallpaper {
-                                    maps,
-                                    image,
-                                    cache: work.outcome.cache,
-                                    cache_key: work.outcome.cache_key,
-                                    result: work.outcome.result,
-                                })),
+                                Ok(image) => {
+                                    // Build the compositing representation on this worker: it is
+                                    // one-shot, derived work, and must never run on the render loop.
+                                    let composite = match dd_analysis::build_composite(
+                                        &work.decoded.rgb,
+                                        work.decoded.width,
+                                        work.decoded.height,
+                                        &work.outcome.result.detail,
+                                        &work.outcome.result.meta.scene,
+                                    ) {
+                                        Ok(composite) => {
+                                            dump_composite(
+                                                &work.decoded,
+                                                &work.outcome.result,
+                                                &composite,
+                                            );
+                                            Some(composite)
+                                        }
+                                        Err(err) => {
+                                            tracing::warn!(
+                                                target: "discodesk_engine",
+                                                error = %err,
+                                                "the compositing representation could not be built"
+                                            );
+                                            None
+                                        }
+                                    };
+                                    JobOutcome::Ready(Box::new(ReadyWallpaper {
+                                        maps,
+                                        image,
+                                        composite,
+                                        cache: work.outcome.cache,
+                                        cache_key: work.outcome.cache_key,
+                                        result: work.outcome.result,
+                                    }))
+                                }
                                 Err(err) => JobOutcome::Failed(format!(
                                     "the decoded image could not be converted for upload: {err}"
                                 )),
@@ -472,6 +504,7 @@ impl RenderService {
                     result,
                     maps,
                     image,
+                    composite,
                     cache,
                     cache_key,
                 } = *ready;
@@ -504,6 +537,7 @@ impl RenderService {
                 });
                 inner.maps_size = (maps.width, maps.height);
                 inner.analysis = Some(result);
+                inner.composite = composite;
                 inner.state = PipelineState::Ready;
                 inner.error = None;
                 inner.frame = None;
@@ -857,10 +891,31 @@ impl RenderService {
                 "warnings": result.meta.warnings.clone(),
                 "scene": result.meta.scene.clone(),
                 "scenePreview": preview,
+                "composite": inner.composite.as_ref().map(|composite| {
+                    serde_json::json!({
+                        "holeFraction": composite.hole_fraction,
+                        "staticMeanError": composite.static_mean_error,
+                        "staticMaxError": composite.static_max_error,
+                        "staticOutsideMaxError": composite.static_outside_max_error,
+                        "buildMicros": composite.build_micros,
+                        "layers": composite.layers.len(),
+                        "objects": composite.quality.iter().map(|quality| {
+                            serde_json::json!({
+                                "id": quality.id,
+                                "extracted": quality.extracted,
+                                "areaFraction": quality.area_fraction,
+                                "holeFraction": quality.hole_fraction,
+                                "reason": quality.reason,
+                            })
+                        }).collect::<Vec<_>>(),
+                    })
+                }),
                 "protectedFraction": result.meta.protected_fraction,
                 "particleSafeFraction": result.meta.particle_safe_fraction,
                 "mapsWidth": result.meta.maps_width,
                 "mapsHeight": result.meta.maps_height,
+                "detailWidth": result.meta.detail_width,
+                "detailHeight": result.meta.detail_height,
                 "analysisMicros": result.meta.analysis_micros,
                 "pipelineVersion": result.meta.pipeline_version,
             })
@@ -1016,6 +1071,60 @@ impl Drop for RenderService {
     fn drop(&mut self) {
         self.shutdown();
     }
+}
+
+/// Writes the composite's intermediate images when `DD_DUMP_COMPOSITE` names a directory.
+///
+/// Diagnostic only, and opt-in: a wallpaper is the user's private image, so nothing is
+/// written unless the environment explicitly asks for it. The dump is what makes the static
+/// recomposition and the reconstructed background reviewable rather than merely reported.
+fn dump_composite(
+    decoded: &dd_analysis::DecodedImage,
+    result: &AnalysisResult,
+    composite: &dd_analysis::SceneComposite,
+) {
+    let Some(directory) = std::env::var_os("DD_DUMP_COMPOSITE") else {
+        return;
+    };
+    let directory = PathBuf::from(directory);
+    if std::fs::create_dir_all(&directory).is_err() {
+        return;
+    }
+    let write = |name: &str, width: u32, height: u32, rgba: &[u8]| {
+        if let Some(image) = image::RgbaImage::from_raw(width, height, rgba.to_vec()) {
+            let _ = image.save(directory.join(name));
+        }
+    };
+    write(
+        "composite-background.png",
+        composite.width,
+        composite.height,
+        &composite.background,
+    );
+    write(
+        "composite-static.png",
+        composite.width,
+        composite.height,
+        &composite.static_recomposition(),
+    );
+    let mut original = Vec::with_capacity((decoded.width as usize) * (decoded.height as usize) * 4);
+    for pixel in decoded.rgb.as_chunks::<3>().0 {
+        original.extend_from_slice(&[pixel[0], pixel[1], pixel[2], 255]);
+    }
+    write(
+        "composite-original.png",
+        decoded.width,
+        decoded.height,
+        &original,
+    );
+    if let Ok(png) = dd_analysis::labels_png(&result.detail) {
+        let _ = std::fs::write(directory.join("composite-labels.png"), png);
+    }
+    tracing::info!(
+        target: "discodesk_engine",
+        directory = %directory.display(),
+        "composite diagnostics written"
+    );
 }
 
 /// The segmentation model the engine looks for in the model store.

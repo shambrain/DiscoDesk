@@ -840,6 +840,17 @@ scene integration, Studio surfaces and desktop validation have not started.** Bi
   resolved and unresolved overlaps, and a cycle check on the occlusion graph. The Studio shows
   layer, depth quantiles, coverage, motion state and the resolved-overlap count (82 frontend
   tests).
+- **Object extraction and background reconstruction (BUILD B).** `dd_analysis::composite`
+  produces a background plate (source minus extracted objects, holes filled), bbox-sized RGBA
+  cutouts with a 2 px feathered alpha, and per-object quality records. Extraction is limited to
+  visible `eligible` objects under a 45% hole budget. The fill is a multi-scale diffusion at the
+  detail resolution with bilinear pull and 24 smoothing passes; it does not recover texture.
+  Static recomposition is measured on every build: `staticOutsideMaxError` is **0** on the
+  reference wallpaper. Measured live: 6 cutouts, 14.1% reconstructed, 287-313 ms build,
+  `staticMeanError` 0.02-0.03. 12 composite tests (static recomposition, no duplicate after
+  moving, large/hidden/protected objects, gradient fill error 12.75/255, layer geometry).
+  `PIPELINE_VERSION` 7, cache container 2, masks now run at a 1024-long-edge detail resolution
+  with a cached detail label plane.
 
 ### 13.3 Not done
 

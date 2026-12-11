@@ -83,6 +83,10 @@ export interface SceneObjectView {
   layerConfidence: number;
   motion: SceneMotion;
   visible: boolean;
+  /** Whether a cutout layer was produced. Absent when the engine sent no composite. */
+  extracted?: boolean;
+  /** Why no cutout was produced, when the engine reported one. */
+  extractionReason?: string;
 }
 
 export interface SceneOcclusionView {
@@ -91,6 +95,24 @@ export interface SceneOcclusionView {
   confidence: number;
   resolved: boolean;
   overlapFraction: number;
+}
+
+export interface CompositeObjectView {
+  id: number;
+  extracted: boolean;
+  areaFraction: number;
+  holeFraction: number;
+  reason: string;
+}
+
+export interface CompositeView {
+  holeFraction: number;
+  staticMeanError: number;
+  staticMaxError: number;
+  staticOutsideMaxError: number;
+  buildMs: number;
+  layers: number;
+  objects: CompositeObjectView[];
 }
 
 export interface SceneView {
@@ -126,6 +148,8 @@ export interface AnalysisView {
   warnings: string[];
   /** Object proposals: class-agnostic masks with depth and protection state. */
   scene: SceneView;
+  /** Extraction and background reconstruction, when the engine produced it. */
+  composite?: CompositeView;
 }
 
 export interface RenderView {
@@ -343,6 +367,8 @@ export function describeAnalysis(raw: unknown): AnalysisView {
   const width = source === null ? null : readNumber(source, 'width');
   const height = source === null ? null : readNumber(source, 'height');
 
+  const scene = withPreview(readScene(analysis.scene), analysis.scenePreview);
+  const composite = readComposite(analysis.composite);
   return {
     ...base,
     confidence: readNumber(analysis, 'confidence') ?? undefined,
@@ -361,7 +387,8 @@ export function describeAnalysis(raw: unknown): AnalysisView {
     warnings: Array.isArray(analysis.warnings)
       ? analysis.warnings.filter((entry): entry is string => typeof entry === 'string')
       : [],
-    scene: withPreview(readScene(analysis.scene), analysis.scenePreview),
+    scene: mergeExtraction(scene, composite),
+    composite,
   };
 }
 
@@ -477,6 +504,58 @@ function withPreview(scene: SceneView, raw: unknown): SceneView {
   return typeof raw === 'string' && raw.startsWith(PNG_PREFIX) && raw.length > PNG_PREFIX.length + 32
     ? { ...scene, preview: raw }
     : scene;
+}
+
+/** Reads the extraction and reconstruction report the engine produced. */
+export function readComposite(raw: unknown): CompositeView | undefined {
+  if (!isRecord(raw)) {
+    return undefined;
+  }
+  const objects = Array.isArray(raw.objects)
+    ? raw.objects
+        .filter(isRecord)
+        .map((object): CompositeObjectView | undefined => {
+          const id = readNumber(object, 'id');
+          if (id === null || !Number.isInteger(id) || id < 1) {
+            return undefined;
+          }
+          return {
+            id,
+            extracted: object.extracted === true,
+            areaFraction: readNumber(object, 'areaFraction') ?? 0,
+            holeFraction: readNumber(object, 'holeFraction') ?? 0,
+            reason: typeof object.reason === 'string' ? object.reason : '',
+          };
+        })
+        .filter((object): object is CompositeObjectView => object !== undefined)
+        .slice(0, 255)
+    : [];
+  return {
+    holeFraction: readNumber(raw, 'holeFraction') ?? 0,
+    staticMeanError: readNumber(raw, 'staticMeanError') ?? 0,
+    staticMaxError: readNumber(raw, 'staticMaxError') ?? 0,
+    staticOutsideMaxError: readNumber(raw, 'staticOutsideMaxError') ?? 0,
+    buildMs: (readNumber(raw, 'buildMicros') ?? 0) / 1000,
+    layers: readNumber(raw, 'layers') ?? 0,
+    objects,
+  };
+}
+
+/** Attaches per-object extraction state to the scene list. */
+function mergeExtraction(scene: SceneView, composite: CompositeView | undefined): SceneView {
+  if (composite === undefined || composite.objects.length === 0) {
+    return scene;
+  }
+  const byId = new Map(composite.objects.map((object) => [object.id, object]));
+  return {
+    ...scene,
+    objects: scene.objects.map((object) => {
+      const quality = byId.get(object.id);
+      return quality === undefined
+        ? object
+        : { ...object, extracted: quality.extracted, extractionReason: quality.reason };
+    }),
+  };
 }
 
 export function describeRender(raw: unknown): RenderView {

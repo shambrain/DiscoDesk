@@ -223,13 +223,50 @@ launch pays that cost once.
 Large proposals are background regions (one covers 80% of the frame); the scene reports them
 honestly rather than pretending they are foreground subjects.
 
-## 9. Not done
+## 9. Object extraction and background reconstruction
 
-- Per-object rendering: the renderer does not sample the label plane yet, so layer assignment
-  is reported and editable data, not yet visible motion.
+A scene is not animatable until the pixels behind an extracted object exist. `dd_analysis::
+composite` builds a real compositing representation from the decoded source, the detail label
+plane and the scene:
+
+- **Background plate** — the source with every extracted object removed and its holes filled.
+- **Cutout layers** — one bbox-sized RGBA layer per extracted object, alpha feathered over 2
+  source pixels.
+- **Quality records** — per object: extracted or not, area, hole share, and the reason.
+
+Extraction is limited to objects the scene marked `eligible` and visible. A hole budget of
+45% of the frame is shared across objects; an object that does not fit stays static rather
+than animating over an invented background. A region covering most of the frame is never
+extracted.
+
+The fill is a bounded multi-scale diffusion at the detail resolution (weighted pyramid push,
+bilinear pull, 24 smoothing iterations), then bilinear upsampling into the hole and a four-pass
+smoothing of the boundary band. It produces a plausible continuation of the surroundings; it
+does **not** recover texture and it is not a generative inpainting model. Thin structures over
+a textured background are the weak case, and that is stated rather than hidden.
+
+Static recomposition is measured on every build: pasting the cutouts back at their original
+positions is compared with the source. `staticOutsideMaxError` is the worst difference outside
+the feathered band and is **0** — recomposition is exact wherever an object is fully opaque or
+absent. `staticMeanError` includes the deliberately blended band.
+
+Measured on the reference 5120x2880 wallpaper (DirectML, both models installed): 7 scene
+objects, **6 cutouts**, 14.1% of the frame reconstructed, composite build **287-313 ms**,
+`staticMeanError 0.02-0.03`, `staticOutsideMaxError 0`. The 79.7% background proposal was not
+extracted. Diagnostic PNGs (background plate, static recomposition, original, detail labels)
+are written only when `DD_DUMP_COMPOSITE` names a directory.
+
+## 10. Not done
+
+- Per-object rendering: the renderer does not sample the label plane or the background plate
+  yet, so extraction and layer assignment are reported data, not yet visible motion.
+- Reconstruction quality: the fill is smooth diffusion. There is no measured texture fidelity
+  metric beyond the static recomposition and the hole share, and no automatic per-object
+  downgrade when a fill looks flat over a busy background.
 - Semantic labels: every object is `"object"`; no classifier has been selected or licensed.
 - Manual mask correction, object selection and mask overlays in the Studio. The panel lists the
-  scene objects with confidence, area, depth and protection, but there is no editing yet.
+  scene objects with confidence, layer, depth statistics, motion state and extraction state,
+  but there is no editing yet.
 - A user-visible provider/quality setting; today the models are used when installed.
 - Model download UI and first-run acquisition (the local models were installed by copying the
   verified downloads, not by a silent network fetch inside the app).

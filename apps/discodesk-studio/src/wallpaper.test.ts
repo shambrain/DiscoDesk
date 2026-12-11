@@ -175,6 +175,52 @@ describe('describeAnalysis', () => {
     expect(view.scene.occlusion).toEqual([]);
   });
 
+  it('reads the composite report and attaches extraction state to objects', () => {
+    const view = describeAnalysis({
+      state: 'ready',
+      analysis: {
+        scene: {
+          source: 'model',
+          objects: [
+            {
+              id: 1,
+              bbox: [0, 0, 4, 4],
+              motion: 'eligible',
+              layer: 'foreground',
+            },
+          ],
+        },
+        composite: {
+          holeFraction: 0.12,
+          staticMeanError: 1.5,
+          staticMaxError: 240,
+          staticOutsideMaxError: 0,
+          buildMicros: 250000,
+          layers: 1,
+          objects: [
+            {
+              id: 1,
+              extracted: false,
+              areaFraction: 0.12,
+              holeFraction: 0,
+              reason: 'the hole is too large to reconstruct safely',
+            },
+            { id: 0 },
+          ],
+        },
+      },
+    });
+    expect(view.composite?.layers).toBe(1);
+    expect(view.composite?.buildMs).toBe(250);
+    expect(view.composite?.objects).toHaveLength(1);
+    expect(view.scene.objects[0]?.extracted).toBe(false);
+    expect(view.scene.objects[0]?.extractionReason).toContain('too large');
+  });
+
+  it('ignores a composite report that is not an object', () => {
+    const view = describeAnalysis({ state: 'ready', analysis: { scene: {}, composite: 'nope' } });
+    expect(view.composite).toBeUndefined();
+  });
   it('accepts only a real PNG preview and ignores anything else', () => {
     const png = 'data:image/png;base64,' + 'A'.repeat(64);
     const good = describeAnalysis({ state: 'ready', analysis: { scene: {}, scenePreview: png } });
