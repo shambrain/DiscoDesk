@@ -1,7 +1,8 @@
 # Audio visualizer specification
 
-**Status:** the renderer, the settings model, the IPC command, the diagnostic CLI and the
-Studio panel are implemented and tested; the DiscoDock consumer arrives with Phase 5.
+**Status:** the renderer, the settings model, the IPC command, the diagnostic CLI, the
+Studio panel and the DiscoDock consumer are implemented and tested; the dock's transport
+controls and now-playing metadata are not.
 
 Related: `docs/AUDIO_PIPELINE.md` (features), `docs/RENDERING.md` (wallpaper pipeline),
 `docs/GATE3_ROOT_CAUSE.md` (the swap-chain and desktop work this builds on).
