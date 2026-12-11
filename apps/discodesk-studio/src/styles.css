@@ -847,3 +847,16 @@ body {
   font-size: 0.75rem;
   color: var(--text-muted);
 }
+
+.analysis__warnings {
+  list-style: none;
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--warn);
+  border-radius: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 0.8125rem;
+  color: var(--warn);
+}

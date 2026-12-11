@@ -40,7 +40,9 @@ pub use cache::{AnalysisCache, CachedEntry, DEFAULT_BUDGET_BYTES};
 pub use decode::{DecodedImage, MAX_SOURCE_PIXELS, check_pixel_budget, decode};
 pub use error::AnalysisError;
 pub use heuristic::LuminanceHeuristic;
-pub use maps::{DepthInfo, DepthSource, MapPlane, VisualMaps, build_maps, palette};
+pub use maps::{
+    DepthInfo, DepthSource, MapPlane, VisualMaps, build_maps, build_maps_with_depth, palette,
+};
 pub use pipeline::{
     AnalysisMethod, AnalysisOutcome, AnalysisPipeline, AnalysisResult, AnalysisSettings,
     AnalysisWork, CacheMode, CacheStatus, DepthEstimator, PIPELINE_VERSION, SourceInfo,

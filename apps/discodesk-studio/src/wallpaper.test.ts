@@ -104,6 +104,21 @@ describe('describeAnalysis', () => {
     expect(view.detail).toBe('the image is empty');
   });
 
+  it('carries analysis warnings so a model fallback is visible', () => {
+    const view = describeAnalysis({
+      state: 'ready',
+      cache: 'miss',
+      analysis: {
+        confidence: 41,
+        warnings: [
+          'the depth model depth-anything-v2-small did not produce a plane; the deterministic heuristic was used',
+        ],
+      },
+    });
+    expect(view.warnings).toHaveLength(1);
+    expect(view.warnings[0]).toContain('did not produce a plane');
+  });
+
   it('tolerates a missing analysis body', () => {
     const view = describeAnalysis({ state: 'analyzing', analysis: null });
     expect(view.kind).toBe('analyzing');

@@ -63,6 +63,7 @@ const initialAnalysis: AnalysisView = {
   kind: 'idle',
   label: 'No wallpaper selected',
   palette: [],
+  warnings: [],
 };
 
 const initialRender: RenderView = {
@@ -325,6 +326,14 @@ export default function WallpaperPanel(): React.JSX.Element {
           </dd>
         </div>
       </dl>
+
+      {analysis.warnings.length > 0 ? (
+        <ul className="analysis__warnings" aria-label="Analysis warnings">
+          {analysis.warnings.map((warning) => (
+            <li key={warning}>{warning}</li>
+          ))}
+        </ul>
+      ) : null}
 
       {analysis.palette.length > 0 ? (
         <ul className="palette" aria-label="Dominant colours">

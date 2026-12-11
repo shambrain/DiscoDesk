@@ -73,6 +73,12 @@ export interface AnalysisView {
   protectedFraction?: number;
   particleSafeFraction?: number;
   loadMs?: number;
+  /**
+   * Analysis warnings from the engine, e.g. a depth model that fell back to the
+   * deterministic heuristic. Shown verbatim: they are the reason a result may look
+   * less capable than the chosen model implies.
+   */
+  warnings: string[];
 }
 
 export interface RenderView {
@@ -235,6 +241,7 @@ export function describeAnalysis(raw: unknown): AnalysisView {
       kind: 'unavailable',
       label: 'Analysis unavailable',
       palette: [],
+      warnings: [],
       detail: 'the engine returned no analysis object',
     };
   }
@@ -268,6 +275,7 @@ export function describeAnalysis(raw: unknown): AnalysisView {
               ? 'No wallpaper selected'
               : 'Unknown analysis state',
     palette: [],
+    warnings: [],
     cache,
     loadMs: readNumber(raw, 'loadMs') ?? undefined,
     detail: error ?? undefined,
@@ -301,6 +309,9 @@ export function describeAnalysis(raw: unknown): AnalysisView {
       : [],
     protectedFraction: readNumber(analysis, 'protectedFraction') ?? undefined,
     particleSafeFraction: readNumber(analysis, 'particleSafeFraction') ?? undefined,
+    warnings: Array.isArray(analysis.warnings)
+      ? analysis.warnings.filter((entry): entry is string => typeof entry === 'string')
+      : [],
   };
 }
 

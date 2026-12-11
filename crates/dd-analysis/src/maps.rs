@@ -226,8 +226,28 @@ pub(crate) fn luminance(r: u8, g: u8, b: u8) -> u8 {
 }
 
 /// Builds every map from an RGB8 buffer of `width * height`.
+///
+/// The depth plane comes from [`crate::heuristic::LuminanceHeuristic`]; use
+/// [`build_maps_with_depth`] to supply a model's plane instead.
 #[must_use]
 pub fn build_maps(rgb: &[u8], width: u32, height: u32) -> VisualMaps {
+    build_maps_with_depth(rgb, width, height, None)
+}
+
+/// Builds every map, taking the depth plane from a model when one is supplied.
+///
+/// The supplied plane may be any size (a depth model works at its own input
+/// resolution); it is resampled to the map grid with nearest-neighbour addressing,
+/// which keeps the ordering the model produced without inventing intermediate
+/// depths. When `depth` is `None`, the deterministic heuristic is used, so the
+/// AI path is additive rather than mandatory.
+#[must_use]
+pub fn build_maps_with_depth(
+    rgb: &[u8],
+    width: u32,
+    height: u32,
+    depth: Option<MapPlane>,
+) -> VisualMaps {
     let count = (width * height) as usize;
     if rgb.len() < count * 3 {
         // A caller passing a short buffer gets an empty map set rather than an
@@ -285,8 +305,13 @@ pub fn build_maps(rgb: &[u8], width: u32, height: u32) -> VisualMaps {
         }
     }
 
-    // Depth comes from the model seam's fallback, so the heuristic exists once.
-    let depth = crate::heuristic::LuminanceHeuristic::from_luminance(&lum, width, height).data;
+    // Depth: a model's plane wins; otherwise the deterministic fallback. The plane
+    // is resampled to the map grid, so a model that works at 518x518 lands on the
+    // 320-wide cache without changing the renderer's contract.
+    let depth = match depth {
+        Some(plane) => resample_plane(&plane, width, height).data,
+        None => crate::heuristic::LuminanceHeuristic::from_luminance(&lum, width, height).data,
+    };
 
     // Detail is measured **relative to this image**: the reference is the 90th
     // percentile of its own edge magnitude, so a soft painting and a crisp photo
@@ -342,6 +367,33 @@ pub fn build_maps(rgb: &[u8], width: u32, height: u32) -> VisualMaps {
 /// knee, a flat gradient would look as detailed as a sharp photograph once
 /// normalised against its own tiny 90th percentile.
 const EDGE_KNEE: f32 = 6.0;
+
+/// Resamples a plane to a new grid with nearest-neighbour addressing.
+///
+/// Used for a depth plane produced at the model's input resolution. Nearest
+/// neighbour is deliberate: interpolating depth invents intermediate distances
+/// across an occlusion boundary, which is exactly where a wrong value is most
+/// visible when the layer moves.
+pub(crate) fn resample_plane(plane: &MapPlane, width: u32, height: u32) -> MapPlane {
+    if plane.width == width && plane.height == height {
+        return plane.clone();
+    }
+    if plane.width == 0 || plane.height == 0 || width == 0 || height == 0 {
+        return MapPlane::new(width, height, vec![0; (width * height) as usize]);
+    }
+    let mut data = vec![0_u8; (width * height) as usize];
+    for y in 0..height {
+        let source_y = ((u64::from(y) * u64::from(plane.height)) / u64::from(height))
+            .min(u64::from(plane.height - 1)) as u32;
+        for x in 0..width {
+            let source_x = ((u64::from(x) * u64::from(plane.width)) / u64::from(width))
+                .min(u64::from(plane.width - 1)) as u32;
+            data[(y * width + x) as usize] =
+                plane.data[(source_y * plane.width + source_x) as usize];
+        }
+    }
+    MapPlane::new(width, height, data)
+}
 
 /// The value at `fraction` of the distribution, using a 256-bin histogram.
 ///

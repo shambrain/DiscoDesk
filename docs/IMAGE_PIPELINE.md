@@ -97,15 +97,23 @@ Seven 8-bit planes at 320 wide (aspect-preserving, `320×204` for this wallpaper
 
 Plus: dominant colours (4-bit-per-channel histogram, ties broken by bin index),
 mean luminance, contrast (std deviation), protected fraction and particle-safe
-fraction, and a confidence value capped at **65** because the depth is a heuristic.
+fraction, and a confidence value. The heuristic caps that value at **65**; a real depth
+model is allowed up to **92**, because a model may be more trustworthy than a
+luminance proxy but never certain.
 
-### No model was used, and none is claimed
+### The depth seam is now real
 
-There is no depth model, no weights, no ONNX runtime and no inference in this build.
-`DepthSource::Heuristic` and `modelId: "heuristic-luminance-v1"` are recorded in the
-result, sent to the UI, and shown as `depth: heuristic`. The seam for a real model is
-the `DepthEstimator` trait; its identity is part of the cache key, so adding one
-invalidates old entries rather than mixing outputs.
+`AnalysisPipeline` calls the injected `DepthEstimator` for every analysis. Its plane is
+resampled to the map grid (nearest neighbour, so an occlusion boundary is not blurred
+into a slope) and becomes the `depth` plane; the heuristic is used only when no estimator
+is injected. A model that fails is not fatal: the heuristic plane is used, `method` and
+`depth.source` fall back to `heuristic`, and `meta.warnings` says which model failed and
+why. `PIPELINE_VERSION` is **4**; the model id and version remain part of the cache key,
+so switching estimators never mixes outputs.
+
+No model is wired in yet: the engine still constructs the pipeline with the heuristic.
+The ONNX adapter is the next step (Gate AI-2), and it plugs into this seam without
+touching the renderer.
 
 ### Protection is relative, and that mattered
 

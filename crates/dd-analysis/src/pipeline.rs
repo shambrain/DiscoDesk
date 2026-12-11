@@ -29,7 +29,8 @@ use crate::decode::{DecodedImage, decode};
 use crate::error::AnalysisError;
 use crate::heuristic::LuminanceHeuristic;
 use crate::maps::{
-    DepthInfo, DepthSource, MapPlane, VisualMaps, build_maps, downsample_to, palette,
+    DepthInfo, DepthSource, MapPlane, VisualMaps, build_maps, build_maps_with_depth, downsample_to,
+    palette,
 };
 
 pub use crate::heuristic::DepthEstimator;
@@ -40,7 +41,10 @@ pub use crate::heuristic::DepthEstimator;
 /// v2: subject protection amplified and particle-safe reweighted toward flatness.
 /// v3: detail is measured against the image's own 90th-percentile edge magnitude,
 ///     because an absolute threshold protected 0.3% of a real soft-edged wallpaper.
-pub const PIPELINE_VERSION: u32 = 3;
+/// v4: the injected depth estimator is actually used (the plane, its identity and its
+///     trust), a failed model falls back to the heuristic with a warning, and a model
+///     result may report confidence above the heuristic's cap.
+pub const PIPELINE_VERSION: u32 = 4;
 
 /// Refuse sources larger than this on disk.
 ///
@@ -148,6 +152,11 @@ pub struct AnalysisMeta {
     pub depth: DepthInfo,
     /// Overall confidence in the visual maps, 0..=100.
     pub confidence: u8,
+    /// Warnings about this analysis, e.g. a model that fell back to the heuristic.
+    ///
+    /// Empty when nothing went wrong. A client must show these rather than silently
+    /// presenting a heuristic result as a model result.
+    pub warnings: Vec<String>,
     /// Up to `palette_colours` dominant colours, most populous first.
     pub palette: Vec<[u8; 3]>,
     /// Mean relative luminance, 0..=1.
@@ -469,7 +478,35 @@ impl AnalysisPipeline {
             decoded.height,
             self.settings.map_width,
         );
-        let maps = build_maps(&small, map_width, map_height);
+
+        // The estimator is asked first; a model's plane is resampled onto the map
+        // grid by `build_maps_with_depth`. A failure is not fatal: the deterministic
+        // heuristic still produces a usable scene, and the warning says what failed.
+        let mut warnings = Vec::new();
+        let (maps, depth_source, model_used) = match self
+            .depth
+            .estimate(&small, map_width, map_height)
+        {
+            Ok(plane) => {
+                let model = matches!(self.depth.source(), DepthSource::Model);
+                (
+                    build_maps_with_depth(&small, map_width, map_height, Some(plane)),
+                    self.depth.source(),
+                    model,
+                )
+            }
+            Err(err) => {
+                warnings.push(format!(
+                        "the depth model {} did not produce a plane ({err}); the deterministic heuristic was used",
+                        self.depth.model_id()
+                    ));
+                (
+                    build_maps(&small, map_width, map_height),
+                    DepthSource::Heuristic,
+                    false,
+                )
+            }
+        };
 
         let lum = &maps.luminance.data;
         let luminance_mean = mean_unit(lum);
@@ -477,8 +514,18 @@ impl AnalysisPipeline {
         let protected_fraction = fraction_above(&maps.protect.data, 128);
         let particle_safe_fraction = fraction_above(&maps.particle_safe.data, 140);
 
-        let depth_confidence = LuminanceHeuristic::confidence_for(lum);
-        let confidence = overall_confidence(decoded, depth_confidence, luminance_mean, contrast);
+        let depth_confidence = if model_used {
+            self.depth.confidence()
+        } else {
+            LuminanceHeuristic::confidence_for(lum)
+        };
+        let confidence = overall_confidence(
+            decoded,
+            depth_confidence,
+            luminance_mean,
+            contrast,
+            if model_used { 92.0 } else { 65.0 },
+        );
 
         let result = AnalysisResult {
             meta: AnalysisMeta {
@@ -491,17 +538,27 @@ impl AnalysisPipeline {
                     orientation: decoded.orientation,
                     byte_len: bytes.len() as u64,
                 },
-                method: match self.depth.source() {
-                    DepthSource::Model => AnalysisMethod::Model,
-                    DepthSource::Heuristic | DepthSource::None => AnalysisMethod::Heuristic,
+                method: if model_used {
+                    AnalysisMethod::Model
+                } else {
+                    AnalysisMethod::Heuristic
                 },
                 depth: DepthInfo {
-                    source: self.depth.source(),
-                    model_id: self.depth.model_id().to_owned(),
-                    model_version: self.depth.model_version().to_owned(),
+                    source: depth_source,
+                    model_id: if model_used {
+                        self.depth.model_id().to_owned()
+                    } else {
+                        LuminanceHeuristic::ID.to_owned()
+                    },
+                    model_version: if model_used {
+                        self.depth.model_version().to_owned()
+                    } else {
+                        String::new()
+                    },
                     confidence: depth_confidence,
                 },
                 confidence,
+                warnings,
                 palette: palette(&small, self.settings.palette_colours),
                 luminance_mean,
                 contrast,
@@ -626,14 +683,16 @@ fn fraction_above(data: &[u8], threshold: u8) -> f32 {
 
 /// Overall confidence.
 ///
-/// Deliberately conservative: a heuristic depth map can never push this above 65.
-/// A flat or extremely dark image is treated as low confidence so the renderer
-/// chooses stillness.
+/// Deliberately conservative: `cap` is 65 for the deterministic heuristic and 92 for
+/// a real model, so a heuristic can never look as trustworthy as a model and a model
+/// can never claim certainty. A flat or extremely dark image is treated as low
+/// confidence so the renderer chooses stillness.
 fn overall_confidence(
     decoded: &DecodedImage,
     depth_confidence: u8,
     luminance_mean: f32,
     contrast: f32,
+    cap: f32,
 ) -> u8 {
     let resolution = (decoded.width.min(decoded.height) as f32 / 720.0).clamp(0.0, 1.0);
     let exposure = if luminance_mean < 0.06 || luminance_mean > 0.97 {
@@ -644,7 +703,7 @@ fn overall_confidence(
     let detail = (contrast / 0.18).clamp(0.0, 1.0);
     let score = 0.45 * f32::from(depth_confidence) / 45.0 + 0.25 * resolution + 0.30 * detail;
     let score = score * exposure;
-    (score.clamp(0.0, 1.0) * 65.0).round() as u8
+    (score.clamp(0.0, 1.0) * cap).round() as u8
 }
 
 /// Packs a result into the cache container's two blobs.
@@ -948,6 +1007,7 @@ mod tests {
                 contrast: 0.1,
                 protected_fraction: 0.1,
                 particle_safe_fraction: 0.2,
+                warnings: Vec::new(),
                 maps_width: 4,
                 maps_height: 4,
                 analysis_micros: 0,
@@ -980,6 +1040,7 @@ mod tests {
                 contrast: 0.1,
                 protected_fraction: 0.0,
                 particle_safe_fraction: 0.0,
+                warnings: Vec::new(),
                 maps_width: 8,
                 maps_height: 8,
                 analysis_micros: 0,
@@ -1107,5 +1168,113 @@ mod tests {
         assert!((0.0..=1.0).contains(&meta.particle_safe_fraction));
         assert!((0.0..=1.0).contains(&meta.luminance_mean));
         assert!((0.0..=1.0).contains(&meta.contrast));
+    }
+
+    /// A stand-in model: a constant plane, or a deliberate failure.
+    struct ConstantDepth {
+        value: u8,
+        fail: bool,
+    }
+
+    impl DepthEstimator for ConstantDepth {
+        fn model_id(&self) -> &str {
+            "constant-test-depth"
+        }
+
+        fn model_version(&self) -> &str {
+            "v1"
+        }
+
+        fn source(&self) -> DepthSource {
+            DepthSource::Model
+        }
+
+        fn confidence(&self) -> u8 {
+            80
+        }
+
+        fn estimate(
+            &self,
+            _rgb: &[u8],
+            width: u32,
+            height: u32,
+        ) -> Result<MapPlane, AnalysisError> {
+            if self.fail {
+                return Err(AnalysisError::DecodeFailed(
+                    "intentional test failure".to_owned(),
+                ));
+            }
+            Ok(MapPlane {
+                width,
+                height,
+                data: vec![self.value; (width * height) as usize],
+            })
+        }
+    }
+
+    fn model_pipeline(root: &TempRoot, fail: bool) -> AnalysisPipeline {
+        let cache =
+            AnalysisCache::open(root.0.join("cache"), 32 * 1024 * 1024).expect("cache root");
+        AnalysisPipeline::with_cache(cache, AnalysisSettings::default())
+            .expect("pipeline")
+            .with_depth_estimator(Arc::new(ConstantDepth { value: 203, fail }))
+    }
+
+    #[test]
+    fn an_injected_model_plane_is_used_and_reported() {
+        let root = TempRoot::new("model-depth");
+        let pipeline = model_pipeline(&root, false);
+        let path = root.write("a.png", &png(160, 90));
+        let out = pipeline.analyze_file(&path).expect("analysis");
+
+        assert_eq!(out.result.meta.method, AnalysisMethod::Model);
+        assert_eq!(out.result.meta.depth.source, DepthSource::Model);
+        assert_eq!(out.result.meta.depth.model_id, "constant-test-depth");
+        assert_eq!(out.result.meta.depth.model_version, "v1");
+        assert_eq!(out.result.meta.depth.confidence, 80);
+        assert!(
+            out.result.meta.confidence > 65,
+            "a model may exceed the heuristic cap, got {}",
+            out.result.meta.confidence
+        );
+        assert!(out.result.meta.warnings.is_empty());
+        // The injected plane is the depth plane, not the luminance heuristic.
+        assert!(out.result.maps.depth.data.iter().all(|&value| value == 203));
+    }
+
+    #[test]
+    fn a_failing_model_falls_back_to_the_heuristic_with_a_warning() {
+        let root = TempRoot::new("model-failed");
+        let pipeline = model_pipeline(&root, true);
+        let path = root.write("a.png", &png(160, 90));
+        let out = pipeline.analyze_file(&path).expect("analysis");
+
+        assert_eq!(out.result.meta.method, AnalysisMethod::Heuristic);
+        assert_eq!(out.result.meta.depth.source, DepthSource::Heuristic);
+        assert_eq!(out.result.meta.depth.model_id, LuminanceHeuristic::ID);
+        assert!(out.result.meta.depth.confidence <= 45);
+        assert!(out.result.meta.confidence <= 65);
+        assert_eq!(out.result.meta.warnings.len(), 1);
+        assert!(
+            out.result.meta.warnings[0].contains("did not produce a plane"),
+            "{}",
+            out.result.meta.warnings[0]
+        );
+        // The failed model's plane is not silently used.
+        assert!(!out.result.maps.depth.data.iter().all(|&value| value == 203));
+    }
+
+    #[test]
+    fn the_model_identity_changes_the_cache_key() {
+        let root = TempRoot::new("model-key");
+        let plain = root.pipeline(AnalysisSettings::default());
+        let modeled = model_pipeline(&root, false);
+        let path = root.write("a.png", &png(64, 64));
+
+        let heuristic = plain.analyze_file(&path).expect("heuristic");
+        let ai = modeled.analyze_file(&path).expect("model");
+        assert_ne!(heuristic.cache_key, ai.cache_key);
+        assert_eq!(heuristic.cache, CacheStatus::Miss);
+        assert_eq!(ai.cache, CacheStatus::Miss);
     }
 }

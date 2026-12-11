@@ -796,6 +796,11 @@ scene integration, Studio surfaces and desktop validation have not started.** Bi
 - Refusals covered by tests: unpinned URL, non-redistributable weights, bad digest, unsafe file
   name, missing default variant, duplicate model, unknown variant, a wrong digest leaving no
   file, cancel calling no transport, an oversized partial being discarded.
+- The `dd-analysis` depth seam now does what it claimed: the injected estimator's plane is
+  resampled onto the map grid and used, a model may report confidence up to 92, a failed model
+  falls back to the heuristic with `meta.warnings` naming it, and the model identity still
+  keys the cache. `PIPELINE_VERSION` is 4. Three new tests cover the model plane, the fallback
+  and the cache key; `cargo test -p dd-analysis` is 57 passing.
 
 ### 13.3 Not done
 
@@ -803,12 +808,13 @@ scene integration, Studio surfaces and desktop validation have not started.** Bi
   no remove/update/rollback flow.
 - No ONNX Runtime dependency or provider detection; no inference of any kind.
 - No scene representation, masks, lighting, motion mapping or desktop validation.
-- `dd-analysis`'s `DepthEstimator` seam is still decorative: `build_maps` hardcodes the
-  heuristic and overall confidence is capped at 65.
+- `meta.warnings` is carried over IPC but the Studio analysis view does not render it yet.
 
 ### 13.4 Exact next task
 
-Wire a real depth plane into `dd-analysis` (make `build_maps` consume the injected estimator,
-allow a model confidence above 65, add a deterministic test with a fake estimator and bump
-`PIPELINE_VERSION`), then integrate ONNX Runtime behind `dd-models` and record provider,
-latency and memory for Depth Anything V2 Small on DirectML and CPU.
+Integrate ONNX Runtime behind `dd-models` (pin `ort` 2.0.0-rc.15 exactly, DirectML plus CPU
+fallback), implement the Depth Anything V2 Small adapter that implements
+`dd_analysis::DepthEstimator` (518x518 preprocessing from `preprocessor_config.json`,
+relative-depth postprocessing, resampling already handled by the pipeline), and record
+provider, first/warm inference latency and memory on this machine. Do not change the renderer
+for this step: it already consumes the depth plane.

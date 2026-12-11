@@ -314,7 +314,7 @@ feature frames to its own renderer in-process.
   "error": null,
   "monitorId": "\\\\?\\DISPLAY#...",
   "cacheRoot": "C:\\Users\\...\\DiscoDesk\\cache\\analysis",
-  "pipelineVersion": 3,
+  "pipelineVersion": 4,
   "analysis": {
     "source": { "sha256": "1321...", "width": 4124, "height": 2626,
                 "format": "jpg", "orientation": 1, "byteLen": 7061949 },
@@ -322,11 +322,12 @@ feature frames to its own renderer in-process.
     "depth": { "source": "heuristic", "modelId": "heuristic-luminance-v1",
                "modelVersion": "", "confidence": 45 },
     "confidence": 61,
+    "warnings": [],
     "palette": ["#282828", "#d83888"],
     "luminanceMean": 0.329, "contrast": 0.141,
     "protectedFraction": 0.205, "particleSafeFraction": 0.444,
     "mapsWidth": 320, "mapsHeight": 204,
-    "analysisMicros": 13130, "pipelineVersion": 3
+    "analysisMicros": 13130, "pipelineVersion": 4
   }
 }
 ```

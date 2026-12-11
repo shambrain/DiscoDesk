@@ -36,6 +36,16 @@ pub trait DepthEstimator: Send + Sync {
     /// Whether this is a heuristic or a real model.
     fn source(&self) -> DepthSource;
 
+    /// How much the renderer should trust this estimator's plane, `0..=100`.
+    ///
+    /// This is a self-assessment, not a probability of correctness: a depth model
+    /// reports the trust its adapter calibrated, and the heuristic reports its own
+    /// cap so it can never look as trustworthy as a model. The pipeline combines it
+    /// with image-based terms (exposure, detail, resolution) and a per-method cap.
+    fn confidence(&self) -> u8 {
+        60
+    }
+
     /// Produces a `width * height` plane, row-major, 0 = far, 255 = near.
     ///
     /// # Errors
@@ -123,6 +133,11 @@ impl DepthEstimator for LuminanceHeuristic {
 
     fn source(&self) -> DepthSource {
         DepthSource::Heuristic
+    }
+
+    fn confidence(&self) -> u8 {
+        // The cap `confidence_for` can reach: a heuristic never reports model trust.
+        45
     }
 
     fn estimate(&self, rgb: &[u8], width: u32, height: u32) -> Result<MapPlane, AnalysisError> {
