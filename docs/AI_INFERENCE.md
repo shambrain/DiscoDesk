@@ -258,8 +258,9 @@ are written only when `DD_DUMP_COMPOSITE` names a directory.
 
 ## 10. Not done
 
-- Per-object rendering: the renderer does not sample the label plane or the background plate
-  yet, so extraction and layer assignment are reported data, not yet visible motion.
+- Audio-to-object motion profiles (calm/balanced/expressive/custom) and the Studio mask editor
+  are not implemented yet. The renderer already accepts per-object eligibility and intensity,
+  but the scene sends a fixed 1.0 and only the global intensity/parallax controls exist.
 - Reconstruction quality: the fill is smooth diffusion. There is no measured texture fidelity
   metric beyond the static recomposition and the hole share, and no automatic per-object
   downgrade when a fill looks flat over a busy background.

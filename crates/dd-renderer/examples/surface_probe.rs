@@ -106,7 +106,7 @@ fn run(hwnd: isize) -> Result<(), String> {
         maps_b: [255u8, 0, 0, 255].repeat(16),
     };
     renderer
-        .upload(&mut view, &image, &maps)
+        .upload(&mut view, &image, &maps, None)
         .map_err(|err| format!("upload: {err}"))?;
 
     let response = VisualResponse::default();

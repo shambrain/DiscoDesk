@@ -31,8 +31,10 @@ use raw_window_handle::{
 use crate::audio::VisualResponse;
 use crate::maps::RenderMaps;
 use crate::renderer::{
-    RenderError, Renderer, SourceImage, Uniforms, UploadStats, create_map_texture,
+    RenderError, Renderer, SourceImage, Uniforms, UploadStats, create_label_texture,
+    create_map_texture, create_rgba_texture, create_solid_rgba,
 };
+use crate::scene::{MAX_RENDER_OBJECTS, RenderObject, SceneUpload};
 use crate::settings::MotionBudget;
 
 /// One desktop surface: a swap chain plus the wallpaper and maps it draws.
@@ -49,6 +51,9 @@ pub struct DesktopView {
     bind_group: Option<wgpu::BindGroup>,
     wallpaper_size: (u32, u32),
     maps_size: (u32, u32),
+    objects: Vec<RenderObject>,
+    has_background: bool,
+    label_size: (u32, u32),
     frames_presented: u64,
     frames_occluded: u64,
 }
@@ -244,6 +249,9 @@ impl DesktopRenderer {
             bind_group: None,
             wallpaper_size: (0, 0),
             maps_size: (0, 0),
+            objects: Vec::new(),
+            has_background: false,
+            label_size: (1, 1),
             frames_presented: 0,
             frames_occluded: 0,
         })
@@ -259,6 +267,7 @@ impl DesktopRenderer {
         view: &mut DesktopView,
         image: &SourceImage,
         maps: &RenderMaps,
+        scene: Option<&SceneUpload>,
     ) -> Result<UploadStats, RenderError> {
         if !image.is_consistent() {
             return Err(RenderError::InvalidInput(
@@ -339,15 +348,34 @@ impl DesktopRenderer {
             maps.height,
         );
 
+        let plate = scene.and_then(|scene| scene.background.as_ref());
+        let (background, has_background) = match plate.filter(|plate| plate.is_consistent()) {
+            Some(plate) => (
+                create_rgba_texture(device, queue, "desktop-background", plate),
+                true,
+            ),
+            None => (
+                create_solid_rgba(device, queue, "desktop-background-empty"),
+                false,
+            ),
+        };
+        let labels = scene.and_then(|scene| scene.labels.as_ref());
+        let label_texture = create_label_texture(device, queue, labels);
         view.bind_group = Some(view.pipeline.bind_group(
             device,
             &view.uniforms,
             &wallpaper.create_view(&wgpu::TextureViewDescriptor::default()),
             &maps_a.create_view(&wgpu::TextureViewDescriptor::default()),
             &maps_b.create_view(&wgpu::TextureViewDescriptor::default()),
+            &background.create_view(&wgpu::TextureViewDescriptor::default()),
+            &label_texture.create_view(&wgpu::TextureViewDescriptor::default()),
         ));
         view.wallpaper_size = (image.width, image.height);
         view.maps_size = (maps.width, maps.height);
+        view.objects = scene.map(SceneUpload::render_objects).unwrap_or_default();
+        view.objects.truncate(MAX_RENDER_OBJECTS);
+        view.has_background = has_background;
+        view.label_size = labels.map_or((1, 1), |plane| (plane.width, plane.height));
 
         Ok(UploadStats {
             upload_micros: started.elapsed().as_micros() as u64,
@@ -435,6 +463,9 @@ impl DesktopRenderer {
             budget,
             response,
             view.wallpaper_size,
+            &view.objects,
+            view.has_background,
+            view.label_size,
         );
         self.gpu
             .queue()

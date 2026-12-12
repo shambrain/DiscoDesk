@@ -21,7 +21,47 @@ Code: `crates/dd-renderer` (`settings.rs`, `audio.rs`, `maps.rs`, `renderer.rs`,
 PCM never reaches this crate. Audio arrives as the six normalised bands and
 envelopes the DSP already produces (`docs/IPC_PROTOCOL.md` §6.2).
 
-## 2. The shader, term by term
+## 2. The object scene path
+
+When the analysis produced extractable objects, the upload also carries:
+
+| Input | Source | Notes |
+|---|---|---|
+| Background plate | `dd-analysis` composite | source resolution, objects removed and holes filled |
+| Label plane | analysis detail plane | `R8Unorm`, 1024 long edge, **nearest** sampling only |
+| Object records | scene + composite | at most 8, back-to-front, with layer and eligibility |
+
+The shader has two paths:
+
+- **Whole-image** (no scene): unchanged — depth-driven parallax, breathing, light and
+  particles. A wallpaper without an extracted object still renders exactly as before.
+- **Object scene**: the background plate is the base. Each object is sampled from the
+  original wallpaper at its own offset and drawn in back-to-front order, so a nearer object
+  wins where objects overlap. Ownership is binary: a blended edge mixed the reconstructed
+  fill into the object boundary and left a visible dotted outline at rest, so the shader draws
+  the object's original pixels wherever the label matches.
+
+Offsets are computed once per frame on the CPU and uploaded: a per-object phase derived from
+the stable label index (golden-angle spacing) gives deterministic variation without per-frame
+randomness, the layer scales foreground/middle/background motion, and every vector is clamped
+to the same reviewed 2% parallax budget. The background drifts at 22% of that budget so the
+scene has a "camera" without any object moving identically. Ineligible or protected objects
+receive a zero offset, and `reduced_motion` zeroes them all.
+
+The label index is never interpolated: the pipeline binds a dedicated nearest sampler, and a
+`R8Unorm` value is recovered with `round(value * 255)`. Missing scene data binds a 1x1 black
+plate and a 1x1 zero label plane, and the whole-image path runs instead.
+
+Shader compilation is captured in a validation scope and returned as a typed error, so a bad
+shader is reported instead of aborting the process.
+
+Measured on the reference supra wallpaper at 1280x720 (DirectML, 6 cutouts): the zero-motion
+preview differs from the source by a mean of **5.5/255** per channel, which includes JPEG
+quality 82 and the discrete mask boundary; the CPU static recomposition outside the feathered
+band is exact. The GPU object test moves one object and asserts that its former position shows
+the reconstructed background, not a duplicate.
+
+## 3. The shader, term by term
 
 One full-screen triangle, one wallpaper sample and three mask samples per pixel.
 
@@ -44,7 +84,7 @@ One full-screen triangle, one wallpaper sample and three mask samples per pixel.
 Everything is multiplied by `intensity`. With `intensity = 0` every term is zero and
 the output is the source image at its cover crop.
 
-## 3. The motion budget
+## 4. The motion budget
 
 Settings are runtime state at Gate 2 (nothing is persisted yet) and every value is
 clamped, with NaN/infinity refused rather than clamped:
@@ -63,7 +103,7 @@ clamped, with NaN/infinity refused rather than clamped:
 Reduced motion is subtractive only: it cannot add motion, and it still shows a hint
 that audio is connected.
 
-## 4. Audio mapping
+## 5. Audio mapping
 
 `dd-renderer::audio` receives the contract's fields and produces a smoothed response:
 
@@ -82,7 +122,7 @@ that audio is connected.
 Sixteen unit tests cover silence, transients, decay to zero, stale audio, clamping,
 determinism and the no-NaN guarantee.
 
-## 5. Frame pacing and cost
+## 6. Frame pacing and cost
 
 - **Offscreen only.** No surface, no swapchain, no vsync at Gate 2 (there is no window
   to present on). A frame is produced when one is requested.
@@ -112,14 +152,14 @@ Preview 1280×814 (balanced) of a 4124×2626 wallpaper.
 These are **CPU-side** numbers for one frame on one adapter. They are not a claim
 about total system GPU utilisation, and no other hardware has been measured.
 
-## 6. Studio preview
+## 7. Studio preview
 
 `docs/ADR/0014` explains why the Studio shows engine-rendered frames rather than a
 canvas. The panel shows the image, its dimensions, frame index, adapter, frame
 timings, cache status, confidence, protection fractions and audio state, and tells
 the user when desktop hosting is not part of this milestone.
 
-## 7. Controls, and what they actually change
+## 8. Controls, and what they actually change
 
 | Control | Effect |
 |---|---|
@@ -142,7 +182,7 @@ discodesk-telemetry --reduced-motion on            # applies, then prints the te
 discodesk-telemetry --motion off
 ```
 
-## 8. What this is not
+## 9. What this is not
 
 - **No desktop host.** The Windows wallpaper is not replaced and `GetPlatformCapabilities`
   still reports `wallpaperHosting: false`. Gate 3 owns the WorkerW/host integration.
@@ -152,7 +192,7 @@ discodesk-telemetry --motion off
 - **No total GPU utilisation claim.** The numbers in §5 are per-frame CPU timings on
   one adapter, with GPU execution included only because the readback blocks.
 
-## 9. Troubleshooting
+## 10. Troubleshooting
 
 | Symptom | Meaning |
 |---|---|

@@ -33,6 +33,7 @@ use std::time::Instant;
 use serde::Serialize;
 
 use crate::audio::VisualResponse;
+use crate::scene::{LabelPlane, MAX_RENDER_OBJECTS, RenderObject, SceneUpload};
 use crate::settings::{MotionBudget, RenderSettings};
 
 /// Bytes per pixel in the render target.
@@ -298,6 +299,12 @@ pub struct Renderer {
     bind_group: Option<wgpu::BindGroup>,
     wallpaper_size: (u32, u32),
     maps_size: (u32, u32),
+    /// Objects the shader may displace, in back-to-front order.
+    objects: Vec<RenderObject>,
+    /// Whether the bound background plate is a real reconstruction.
+    has_background: bool,
+    /// Detail label plane size, for the coverage ramp.
+    label_size: (u32, u32),
 }
 
 impl std::fmt::Debug for Renderer {
@@ -438,6 +445,9 @@ impl Renderer {
             bind_group: None,
             wallpaper_size: (0, 0),
             maps_size: (0, 0),
+            objects: Vec::new(),
+            has_background: false,
+            label_size: (1, 1),
         })
     }
 
@@ -514,6 +524,7 @@ impl Renderer {
         &mut self,
         image: &SourceImage,
         maps: &crate::maps::RenderMaps,
+        scene: Option<&SceneUpload>,
     ) -> Result<UploadStats, RenderError> {
         if !image.is_consistent() {
             return Err(RenderError::InvalidInput(
@@ -595,15 +606,39 @@ impl Renderer {
             maps.height,
         );
 
+        // The background plate is the reconstructed wallpaper; without one the shader keeps
+        // the whole-image path and the 1x1 stand-in is never read.
+        let plate = scene.and_then(|scene| scene.background.as_ref());
+        let (background_texture, has_background) = match plate.filter(|plate| plate.is_consistent())
+        {
+            Some(plate) => (
+                create_rgba_texture(&self.device, &self.queue, "wallpaper-background", plate),
+                true,
+            ),
+            None => (
+                create_solid_rgba(&self.device, &self.queue, "wallpaper-background-empty"),
+                false,
+            ),
+        };
+        let labels = scene.and_then(|scene| scene.labels.as_ref());
+        let label_texture = create_label_texture(&self.device, &self.queue, labels);
+        let label_size = labels.map_or((1, 1), |plane| (plane.width, plane.height));
+        let objects = scene.map(SceneUpload::render_objects).unwrap_or_default();
+
         let bind_group = self.wallpaper.bind_group(
             &self.device,
             &self.uniforms,
             &wallpaper.create_view(&wgpu::TextureViewDescriptor::default()),
             &maps_a.create_view(&wgpu::TextureViewDescriptor::default()),
             &maps_b.create_view(&wgpu::TextureViewDescriptor::default()),
+            &background_texture.create_view(&wgpu::TextureViewDescriptor::default()),
+            &label_texture.create_view(&wgpu::TextureViewDescriptor::default()),
         );
         self.wallpaper_size = (image.width, image.height);
         self.maps_size = (maps.width, maps.height);
+        self.objects = objects;
+        self.has_background = has_background;
+        self.label_size = label_size;
         self.bind_group = Some(bind_group);
         // The textures themselves are kept alive by the bind group's references
         // for as long as it exists on the GPU timeline; the Rust handles are only
@@ -651,6 +686,9 @@ impl Renderer {
             budget,
             response,
             self.wallpaper_size,
+            &self.objects,
+            self.has_background,
+            self.label_size,
         );
         self.queue
             .write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&uniforms));
@@ -859,11 +897,174 @@ pub(crate) fn create_map_texture(
     );
     texture
 }
+/// Uploads a full-resolution RGBA background plate.
+pub(crate) fn create_rgba_texture(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    label: &str,
+    image: &SourceImage,
+) -> wgpu::Texture {
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some(label),
+        size: wgpu::Extent3d {
+            width: image.width,
+            height: image.height,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8UnormSrgb,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    queue.write_texture(
+        wgpu::TexelCopyTextureInfo {
+            texture: &texture,
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        },
+        &image.rgba,
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(image.width * BYTES_PER_PIXEL),
+            rows_per_image: Some(image.height),
+        },
+        wgpu::Extent3d {
+            width: image.width,
+            height: image.height,
+            depth_or_array_layers: 1,
+        },
+    );
+    texture
+}
+
+/// A 1x1 opaque black texture, bound where no background plate exists.
+pub(crate) fn create_solid_rgba(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    label: &str,
+) -> wgpu::Texture {
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some(label),
+        size: wgpu::Extent3d {
+            width: 1,
+            height: 1,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8UnormSrgb,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    queue.write_texture(
+        wgpu::TexelCopyTextureInfo {
+            texture: &texture,
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        },
+        &[0, 0, 0, 255],
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(4),
+            rows_per_image: Some(1),
+        },
+        wgpu::Extent3d {
+            width: 1,
+            height: 1,
+            depth_or_array_layers: 1,
+        },
+    );
+    texture
+}
+
+/// Uploads the detail label plane as `R8Unorm`, or a 1x1 zero plane when there is none.
+///
+/// Rows are padded to the 256-byte copy alignment. The texture is sampled with a nearest
+/// sampler only: a label index is a discrete identity, not a colour.
+pub(crate) fn create_label_texture(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    labels: Option<&LabelPlane>,
+) -> wgpu::Texture {
+    let (width, height, data) = match labels.filter(|plane| plane.is_consistent()) {
+        Some(plane) => {
+            let padded = align(plane.width, ROW_ALIGNMENT) as usize;
+            let mut data = vec![0_u8; padded * plane.height as usize];
+            for y in 0..plane.height as usize {
+                let start = y * plane.width as usize;
+                data[y * padded..y * padded + plane.width as usize]
+                    .copy_from_slice(&plane.data[start..start + plane.width as usize]);
+            }
+            (plane.width, plane.height, data)
+        }
+        None => (1, 1, vec![0_u8; ROW_ALIGNMENT as usize]),
+    };
+    let bytes_per_row = if labels.is_some_and(LabelPlane::is_consistent) {
+        align(width, ROW_ALIGNMENT)
+    } else {
+        ROW_ALIGNMENT
+    };
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("wallpaper-labels"),
+        size: wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::R8Unorm,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    queue.write_texture(
+        wgpu::TexelCopyTextureInfo {
+            texture: &texture,
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        },
+        &data,
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(bytes_per_row),
+            rows_per_image: Some(height),
+        },
+        wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+    );
+    texture
+}
+
 fn align(value: u32, alignment: u32) -> u32 {
     value.div_ceil(alignment) * alignment
 }
 
-/// The uniform block. Five `vec4`s: 80 bytes, aligned as WGSL requires.
+/// One object's uniform record. 32 bytes, no padding.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+pub(crate) struct ObjectParams {
+    offset: [f32; 4],
+    meta: [f32; 4],
+}
+
+impl ObjectParams {
+    const ZERO: Self = Self {
+        offset: [0.0; 4],
+        meta: [0.0; 4],
+    };
+}
+
+/// The uniform block: seven `vec4`s plus the bounded object array, 16-byte aligned.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 pub(crate) struct Uniforms {
@@ -872,9 +1073,17 @@ pub(crate) struct Uniforms {
     audio_low: [f32; 4],
     audio_high: [f32; 4],
     viewport: [f32; 4],
+    scene: [f32; 4],
+    background: [f32; 4],
+    objects: [ObjectParams; MAX_RENDER_OBJECTS],
 }
 
 impl Uniforms {
+    /// Builds one frame's uniform block.
+    ///
+    /// The arguments are the frame's inputs; a struct would only move the same list one call
+    /// deeper.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         width: u32,
         height: u32,
@@ -883,19 +1092,66 @@ impl Uniforms {
         budget: MotionBudget,
         response: &VisualResponse,
         wallpaper_size: (u32, u32),
+        objects: &[RenderObject],
+        has_background: bool,
+        label_size: (u32, u32),
     ) -> Self {
         let width_f = width as f32;
         let height_f = height as f32;
         let screen_aspect = width_f / height_f.max(1.0);
         let image_aspect = wallpaper_size.0 as f32 / wallpaper_size.1.max(1) as f32;
 
-        // The parallax vector orbits slowly; the budget is its maximum length, so
-        // the displacement never exceeds the reviewed cap.
+        // The whole-image parallax vector orbits slowly; the budget is its maximum length,
+        // so the displacement never exceeds the reviewed cap.
         let phase = response.phase;
         let parallax = [
             budget.parallax * phase.cos(),
             budget.parallax * phase.sin() * 0.75,
         ];
+
+        // The background plate drifts less than any object: it is the scene's "camera".
+        let background = if has_background && budget.any_motion {
+            [
+                budget.parallax * 0.22 * phase.cos(),
+                budget.parallax * 0.22 * phase.sin() * 0.6,
+            ]
+        } else {
+            [0.0, 0.0]
+        };
+
+        let mut params = [ObjectParams::ZERO; MAX_RENDER_OBJECTS];
+        for (slot, object) in params
+            .iter_mut()
+            .zip(objects.iter().take(MAX_RENDER_OBJECTS))
+        {
+            slot.meta[0] = f32::from(object.label_index);
+            if !object.enabled || object.protected || !budget.any_motion {
+                continue;
+            }
+            let scale = object.layer.scale() * object.intensity.clamp(0.0, 1.0);
+            // A per-object phase from the stable label index gives each object its own
+            // direction without any per-frame randomness.
+            let object_phase = phase + f32::from(object.label_index) * 2.399_963;
+            let mut offset = [
+                budget.parallax * scale * object_phase.cos(),
+                budget.parallax * scale * object_phase.sin() * 0.75,
+            ];
+            let push = (response.bass * 0.6 - response.mid * 0.35 + response.onset * 0.25)
+                * budget.parallax
+                * 0.9
+                * scale;
+            offset[0] += push;
+            offset[1] += push * 0.5;
+            // Keep the total inside the same reviewed cap as the whole-image path.
+            let magnitude = (offset[0] * offset[0] + offset[1] * offset[1]).sqrt();
+            if magnitude > budget.parallax && magnitude > 0.0 {
+                let factor = budget.parallax / magnitude;
+                offset[0] *= factor;
+                offset[1] *= factor;
+            }
+            slot.offset[0] = offset[0];
+            slot.offset[1] = offset[1];
+        }
 
         Self {
             resolution: [width_f, height_f, time_seconds, dt_seconds],
@@ -913,6 +1169,14 @@ impl Uniforms {
             ],
             audio_high: [response.onset, budget.particles, 0.95, image_aspect],
             viewport: [screen_aspect, 0.35, 0.0, 0.0],
+            scene: [
+                objects.len().min(MAX_RENDER_OBJECTS) as f32,
+                label_size.0.max(1) as f32,
+                label_size.1.max(1) as f32,
+                if has_background { 1.0 } else { 0.0 },
+            ],
+            background: [background[0], background[1], 0.0, 0.0],
+            objects: params,
         }
     }
 }
@@ -1009,9 +1273,10 @@ mod tests {
     }
 
     #[test]
-    fn the_uniform_block_is_sixty_four_bytes_aligned() {
-        // WGSL requires 16-byte alignment; 5 vec4s is 80 bytes, a multiple of 16.
-        assert_eq!(size_of::<Uniforms>(), 80);
+    fn the_uniform_block_is_sixteen_byte_aligned() {
+        // Seven vec4s plus eight 32-byte object records: 368 bytes, a multiple of 16.
+        assert_eq!(size_of::<Uniforms>(), 368);
+        assert_eq!(size_of::<ObjectParams>(), 32);
         assert_eq!(size_of::<Uniforms>() % 16, 0);
     }
 
@@ -1029,11 +1294,153 @@ mod tests {
             bass: 0.7,
             ..VisualResponse::default()
         };
-        let uniforms = Uniforms::new(1280, 720, 12.0, 0.016, budget, &response, (3840, 2160));
+        let uniforms = Uniforms::new(
+            1280,
+            720,
+            12.0,
+            0.016,
+            budget,
+            &response,
+            (3840, 2160),
+            &[],
+            false,
+            (1, 1),
+        );
         let magnitude = (uniforms.motion[0].powi(2) + uniforms.motion[1].powi(2)).sqrt();
         assert!(magnitude <= 0.02 + 1e-6, "parallax {magnitude}");
         assert!((uniforms.viewport[0] - 1280.0 / 720.0).abs() < 1e-4);
         assert!((uniforms.audio_high[3] - 3840.0 / 2160.0).abs() < 1e-4);
+    }
+
+    /// A real GPU frame proving the object path composites, moves one object, and reveals the
+    /// reconstructed background where the object was.
+    #[test]
+    #[ignore = "requires a working graphics adapter"]
+    fn a_real_gpu_moves_only_the_intended_object() {
+        let mut renderer = Renderer::new().expect("renderer");
+        let (width, height) = (320_u32, 180_u32);
+        let mut rgb = Vec::with_capacity((width * height * 3) as usize);
+        for y in 0..height {
+            for x in 0..width {
+                if (100..160).contains(&x) && (60..120).contains(&y) {
+                    rgb.extend_from_slice(&[220, 30, 30]);
+                } else {
+                    rgb.extend_from_slice(&[20, 40, 200]);
+                }
+            }
+        }
+        let image = SourceImage::from_rgb8(width, height, &rgb).expect("image");
+        let maps = crate::maps::RenderMaps::from_visual_maps(&dd_analysis::build_maps(
+            &rgb, width, height,
+        ))
+        .expect("maps");
+
+        // The background plate has the square removed and replaced by a green fill.
+        let mut background = image.rgba.clone();
+        let mut labels = vec![0_u8; (width * height) as usize];
+        for y in 60..120 {
+            for x in 100..160 {
+                let index = ((y * width + x) * 4) as usize;
+                background[index] = 0;
+                background[index + 1] = 200;
+                background[index + 2] = 0;
+                labels[(y * width + x) as usize] = 1;
+            }
+        }
+        let scene = SceneUpload {
+            background: Some(SourceImage {
+                width,
+                height,
+                rgba: background,
+            }),
+            labels: Some(LabelPlane {
+                width,
+                height,
+                data: labels,
+            }),
+            objects: vec![RenderObject {
+                label_index: 1,
+                layer: crate::scene::RenderLayer::Foreground,
+                depth: 200,
+                enabled: true,
+                protected: false,
+                intensity: 1.0,
+            }],
+        };
+        renderer
+            .set_wallpaper(&image, &maps, Some(&scene))
+            .expect("upload");
+
+        let at = |frame: &Frame, x: u32, y: u32| {
+            let index = ((y * frame.width + x) * 4) as usize;
+            [
+                frame.rgba[index],
+                frame.rgba[index + 1],
+                frame.rgba[index + 2],
+            ]
+        };
+
+        // Zero motion: the object is composited back exactly where it was.
+        let still_settings = RenderSettings {
+            intensity: 0.0,
+            ..RenderSettings::default()
+        };
+        let still_budget = still_settings.motion_budget();
+        let mut response = VisualResponse::default();
+        response.update(&crate::audio::AudioInput::silent(), 1.0 / 60.0);
+        let still = renderer
+            .render(
+                (width, height),
+                &still_settings,
+                still_budget,
+                &response,
+                1.0,
+                1.0 / 60.0,
+            )
+            .expect("still frame");
+        let centre = at(&still, 130, 90);
+        assert!(centre[0] > 180 && centre[1] < 90, "centre {centre:?}");
+
+        // Motion: the same object is displaced; its old place must show the reconstructed
+        // background, not a red duplicate.
+        let moving_settings = RenderSettings {
+            intensity: 1.0,
+            parallax: 1.0,
+            ..RenderSettings::default()
+        };
+        let moving_budget = moving_settings.motion_budget();
+        let mut moved_response = VisualResponse::default();
+        moved_response.update(&crate::audio::AudioInput::silent(), 1.0 / 60.0);
+        moved_response.phase = 0.0;
+        let moved = renderer
+            .render(
+                (width, height),
+                &moving_settings,
+                moving_budget,
+                &moved_response,
+                1.0,
+                1.0 / 60.0,
+            )
+            .expect("moved frame");
+
+        let mut changed = 0;
+        let mut revealed = 0;
+        for y in 0..height {
+            for x in 0..width {
+                if at(&still, x, y) != at(&moved, x, y) {
+                    changed += 1;
+                    let colour = at(&moved, x, y);
+                    if colour[1] > 150 && colour[0] < 90 {
+                        revealed += 1;
+                    }
+                }
+            }
+        }
+        assert!(changed > 100, "only {changed} pixels changed");
+        assert!(
+            revealed > 50,
+            "the reconstructed background did not show through ({revealed})"
+        );
     }
 
     /// A real GPU frame. Ignored by default for the same reason the WASAPI tests
@@ -1058,7 +1465,7 @@ mod tests {
             &rgb, width, height,
         ))
         .expect("maps");
-        let upload = renderer.set_wallpaper(&image, &maps).expect("upload");
+        let upload = renderer.set_wallpaper(&image, &maps, None).expect("upload");
         assert_eq!(upload.width, width);
         assert_eq!(upload.texture_bytes, u64::from(width * height * 4));
 

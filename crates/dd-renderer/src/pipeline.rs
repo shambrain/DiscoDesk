@@ -28,6 +28,8 @@ pub(crate) struct WallpaperPipeline {
     pub pipeline: RenderPipeline,
     pub layout: BindGroupLayout,
     pub sampler: Sampler,
+    /// Nearest sampler for the discrete label plane. Object indices must never be filtered.
+    pub label_sampler: Sampler,
 }
 
 impl WallpaperPipeline {
@@ -37,10 +39,19 @@ impl WallpaperPipeline {
     /// whatever the surface prefers (an sRGB variant when the adapter offers one, so the
     /// shader's linear output is encoded exactly once).
     pub fn build(device: &Device, format: TextureFormat) -> Result<Self, RenderError> {
+        // Shader compilation must be reported, not left to an uncaptured validation error that
+        // aborts the process. The scope turns a bad shader into a typed error the engine can
+        // show and recover from.
+        let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let shader = device.create_shader_module(ShaderModuleDescriptor {
             label: Some("wallpaper"),
             source: ShaderSource::Wgsl(SHADER.into()),
         });
+        if let Some(error) = pollster::block_on(scope.pop()) {
+            return Err(RenderError::DeviceRequest(format!(
+                "the wallpaper shader did not compile: {error}"
+            )));
+        }
 
         let layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
             label: Some("wallpaper"),
@@ -64,6 +75,14 @@ impl WallpaperPipeline {
                 texture_entry(2),
                 texture_entry(3),
                 texture_entry(4),
+                texture_entry(5),
+                texture_entry(6),
+                BindGroupLayoutEntry {
+                    binding: 7,
+                    visibility: ShaderStages::FRAGMENT,
+                    ty: BindingType::Sampler(SamplerBindingType::Filtering),
+                    count: None,
+                },
             ],
         });
 
@@ -112,15 +131,30 @@ impl WallpaperPipeline {
             mipmap_filter: wgpu::MipmapFilterMode::Nearest,
             ..SamplerDescriptor::default()
         });
+        let label_sampler = device.create_sampler(&SamplerDescriptor {
+            label: Some("wallpaper-labels"),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            address_mode_w: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Nearest,
+            min_filter: wgpu::FilterMode::Nearest,
+            mipmap_filter: wgpu::MipmapFilterMode::Nearest,
+            ..SamplerDescriptor::default()
+        });
 
         Ok(Self {
             pipeline,
             layout,
             sampler,
+            label_sampler,
         })
     }
 
     /// Builds the bind group for one wallpaper and its analysis maps.
+    ///
+    /// Seven textures and one uniform buffer: grouping them into a struct would only move
+    /// the same list one call deeper.
+    #[allow(clippy::too_many_arguments)]
     pub fn bind_group(
         &self,
         device: &Device,
@@ -128,6 +162,8 @@ impl WallpaperPipeline {
         wallpaper: &TextureView,
         maps_a: &TextureView,
         maps_b: &TextureView,
+        background: &TextureView,
+        labels: &TextureView,
     ) -> BindGroup {
         device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("wallpaper"),
@@ -152,6 +188,18 @@ impl WallpaperPipeline {
                 wgpu::BindGroupEntry {
                     binding: 4,
                     resource: wgpu::BindingResource::TextureView(maps_b),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 5,
+                    resource: wgpu::BindingResource::TextureView(background),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 6,
+                    resource: wgpu::BindingResource::TextureView(labels),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 7,
+                    resource: wgpu::BindingResource::Sampler(&self.label_sampler),
                 },
             ],
         })

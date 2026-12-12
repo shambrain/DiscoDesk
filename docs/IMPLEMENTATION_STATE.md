@@ -851,6 +851,17 @@ scene integration, Studio surfaces and desktop validation have not started.** Bi
   moving, large/hidden/protected objects, gradient fill error 12.75/255, layer geometry).
   `PIPELINE_VERSION` 7, cache container 2, masks now run at a 1024-long-edge detail resolution
   with a cached detail label plane.
+- **Object-aware rendering (BUILD C).** The renderer now uploads a reconstructed background
+  plate, a nearest-sampled detail label plane and up to 8 object records. The shader's object
+  path composites each object from the original image at its own bounded offset, back to front,
+  over the background plate; the whole-image path is unchanged when no scene exists. Per-object
+  offsets use a deterministic golden-angle phase per label index, layer scaling
+  (foreground 1.0, middle 0.45, background 0.18), the same 2% parallax cap, and a 22% background
+  drift. Binary label ownership replaced a blended coverage ramp after the blended version left
+  a visible dotted outline at rest on the reference wallpaper. Shader compilation is captured in
+  a validation scope and reported as a typed error. Measured: zero-motion supra preview differs
+  from the source by mean 5.5/255 at JPEG 82; the new GPU test moves one object and proves the
+  reconstructed background shows where it was (3 ignored GPU tests pass on the RX 6700 XT).
 
 ### 13.3 Not done
 

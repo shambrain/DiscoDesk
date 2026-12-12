@@ -50,7 +50,7 @@ fn main() -> Result<(), String> {
 
     let mut renderer = Renderer::new().map_err(|err| err.to_string())?;
     renderer
-        .set_wallpaper(&image, &maps)
+        .set_wallpaper(&image, &maps, None)
         .map_err(|err| err.to_string())?;
 
     let settings = RenderSettings::default();

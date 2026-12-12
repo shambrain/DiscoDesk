@@ -551,8 +551,23 @@ fn build_sessions(
         let image =
             SourceImage::from_rgb8(work.decoded.width, work.decoded.height, &work.decoded.rgb)
                 .map_err(|err| err.to_string())?;
+        // Build the same compositing representation the preview uses, so the desktop
+        // animates the same objects rather than a second, subtly different scene.
+        let composite = dd_analysis::build_composite(
+            &work.decoded.rgb,
+            work.decoded.width,
+            work.decoded.height,
+            &work.outcome.result.detail,
+            &work.outcome.result.meta.scene,
+        )
+        .ok();
+        let scene_upload = crate::render::scene_upload_from(
+            composite.as_ref(),
+            &work.outcome.result.detail,
+            &work.outcome.result.meta.scene,
+        );
         let upload = renderer
-            .upload(&mut view, &image, &maps)
+            .upload(&mut view, &image, &maps, scene_upload.as_ref())
             .map_err(|err| err.to_string())?;
         record_event(
             state,

@@ -31,13 +31,14 @@ use std::time::Instant;
 
 use dd_analysis::{
     AnalysisPipeline, AnalysisResult, AnalysisSettings, CacheMode, CacheStatus, DepthEstimator,
-    ObjectSegmenter,
+    ObjectSegmenter, SceneLayer,
 };
 use dd_ipc::{RenderQuality, SetRenderSettingsPayload};
 use dd_platform::{WallpaperSnapshot, default_source};
 use dd_renderer::{
-    AudioInput, RenderMaps, RenderSettings, Renderer, SourceImage, VisualResponse, VisualizerInput,
-    VisualizerRenderer, VisualizerSettings, VisualizerStyle,
+    AudioInput, LabelPlane, RenderLayer, RenderMaps, RenderObject, RenderSettings, Renderer,
+    SceneUpload, SourceImage, VisualResponse, VisualizerInput, VisualizerRenderer,
+    VisualizerSettings, VisualizerStyle,
 };
 
 /// Largest JPEG we will return in one response.
@@ -189,6 +190,9 @@ pub struct RenderService {
     segmenter: Option<Arc<dd_inference::SlimSam>>,
     inner: Mutex<Inner>,
     job: Mutex<Option<AnalysisJob>>,
+    /// A selection made while a job was running. It replaces the running job as soon as the
+    /// worker finishes, so the user's latest choice is never rejected.
+    pending: Mutex<Option<(PathBuf, Option<String>, CacheMode)>>,
 }
 
 impl std::fmt::Debug for RenderService {
@@ -249,6 +253,7 @@ impl RenderService {
                 snapshot: None,
             }),
             job: Mutex::new(None),
+            pending: Mutex::new(None),
         })
     }
 
@@ -337,7 +342,16 @@ impl RenderService {
         if let Some(running) = job.as_ref()
             && !running.handle.is_finished()
         {
-            return Err("an analysis is already running".to_owned());
+            // A selection during analysis is queued, not rejected: the user's latest
+            // choice wins when the current worker finishes.
+            if let Ok(mut pending) = self.pending.lock() {
+                *pending = Some((path, monitor_id, mode));
+            }
+            if let Ok(mut inner) = self.inner.lock() {
+                inner.state = PipelineState::Analyzing;
+                inner.error = None;
+            }
+            return Ok(());
         }
 
         // The pipeline is owned here; the worker gets its own handle. Analysis is
@@ -511,8 +525,10 @@ impl RenderService {
                 // The renderer is created lazily, but an analysis that arrives
                 // while one exists is uploaded immediately so the next preview is
                 // already on the new wallpaper.
+                let scene_upload =
+                    scene_upload_from(inner.composite.as_ref(), &result.detail, &result.meta.scene);
                 let upload = if let Some(mut renderer) = inner.renderer.take() {
-                    match renderer.set_wallpaper(&image, &maps) {
+                    match renderer.set_wallpaper(&image, &maps, scene_upload.as_ref()) {
                         Ok(stats) => {
                             inner.renderer = Some(renderer);
                             Some(stats)
@@ -546,6 +562,12 @@ impl RenderService {
                 let _ = cache_key;
                 inner.renderer_failures = 0;
             }
+        }
+        // A selection queued while this job ran replaces it now that the slot is free.
+        drop(inner);
+        let pending = self.pending.lock().ok().and_then(|mut slot| slot.take());
+        if let Some((path, monitor, mode)) = pending {
+            let _ = self.start_analysis(path, monitor, mode);
         }
     }
 
@@ -798,8 +820,13 @@ impl RenderService {
                 .map_err(|err| format!("the decoded image could not be converted: {err}"))?;
 
         let mut renderer = renderer;
+        let scene_upload = scene_upload_from(
+            inner.composite.as_ref(),
+            &work.outcome.result.detail,
+            &work.outcome.result.meta.scene,
+        );
         let upload = renderer
-            .set_wallpaper(&image, &maps)
+            .set_wallpaper(&image, &maps, scene_upload.as_ref())
             .map_err(|err| format!("wallpaper upload failed: {err}"))?;
         inner.upload = Some(upload);
         inner.maps_size = (maps.width, maps.height);
@@ -1071,6 +1098,57 @@ impl Drop for RenderService {
     fn drop(&mut self) {
         self.shutdown();
     }
+}
+
+/// Maps the analysed scene and its composite onto the renderer's scene upload.
+///
+/// Only extracted, eligible, visible objects are sent; they are ordered back to front so the
+/// shader can composite them in one pass. The background plate and the detail label plane are
+/// the same data the composite was built from, so the renderer cannot disagree with the
+/// static recomposition about who owns a pixel.
+pub(crate) fn scene_upload_from(
+    composite: Option<&dd_analysis::SceneComposite>,
+    detail: &dd_analysis::MapPlane,
+    scene: &dd_analysis::SceneMeta,
+) -> Option<SceneUpload> {
+    let composite = composite?;
+    if composite.layers.is_empty() {
+        return None;
+    }
+    let background = SourceImage {
+        width: composite.width,
+        height: composite.height,
+        rgba: composite.background.clone(),
+    };
+    let labels = LabelPlane {
+        width: detail.width,
+        height: detail.height,
+        data: detail.data.clone(),
+    };
+    let mut objects: Vec<RenderObject> = scene
+        .objects
+        .iter()
+        .filter(|object| object.visible && object.motion.eligible())
+        .filter(|object| composite.layers.iter().any(|layer| layer.id == object.id))
+        .map(|object| RenderObject {
+            label_index: object.label_index,
+            layer: match object.layer {
+                SceneLayer::Foreground => RenderLayer::Foreground,
+                SceneLayer::Middle => RenderLayer::Middle,
+                _ => RenderLayer::Background,
+            },
+            depth: object.median_depth,
+            enabled: true,
+            protected: object.protected,
+            intensity: 1.0,
+        })
+        .collect();
+    objects.sort_by_key(|object| object.depth);
+    Some(SceneUpload {
+        background: Some(background),
+        labels: Some(labels),
+        objects,
+    })
 }
 
 /// Writes the composite's intermediate images when `DD_DUMP_COMPOSITE` names a directory.
@@ -1369,6 +1447,26 @@ mod tests {
             "{analysis}"
         );
         let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn a_selection_during_analysis_replaces_the_running_job() {
+        let service = service();
+        let first = write_temp("queued-first", &png(320, 180));
+        let second = write_temp("queued-second", &png(64, 32));
+        service
+            .start_analysis(first.clone(), None, CacheMode::UseCache)
+            .expect("first");
+        service
+            .start_analysis(second.clone(), None, CacheMode::UseCache)
+            .expect("queued");
+        // The first wait may return when the first worker finishes and the queued job starts.
+        assert!(service.wait_for_analysis(Duration::from_secs(60)));
+        assert!(service.wait_for_analysis(Duration::from_secs(60)));
+        let analysis = service.analysis_json().expect("json");
+        assert_eq!(analysis["analysis"]["source"]["width"], 64, "{analysis}");
+        let _ = std::fs::remove_file(first);
+        let _ = std::fs::remove_file(second);
     }
 
     #[test]

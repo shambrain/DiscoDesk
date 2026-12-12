@@ -45,6 +45,7 @@ pub mod dock;
 pub mod maps;
 mod pipeline;
 pub mod renderer;
+pub mod scene;
 pub mod settings;
 pub mod surface;
 pub mod visualizer;
@@ -53,6 +54,7 @@ pub use audio::{AudioInput, Band, STALE_AFTER_MS, VisualResponse};
 pub use dock::{DockChrome, DockRenderer};
 pub use maps::RenderMaps;
 pub use renderer::{AdapterSummary, Frame, RenderError, Renderer, SourceImage, UploadStats};
+pub use scene::{LabelPlane, MAX_RENDER_OBJECTS, RenderLayer, RenderObject, SceneUpload};
 pub use settings::{FRAME_RATE_CHOICES, MotionBudget, Quality, RenderSettings};
 pub use surface::{DesktopRenderer, DesktopView};
 pub use visualizer::{

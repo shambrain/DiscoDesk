@@ -45,7 +45,7 @@ pub const MAX_HOLE_FRACTION: f32 = 0.45;
 const FEATHER_RADIUS: u32 = 2;
 
 /// How many smoothing passes run on the hole boundary at source resolution.
-const EDGE_BLEND_STEPS: usize = 4;
+const EDGE_BLEND_STEPS: usize = 10;
 
 /// Diffusion iterations inside a reconstructed hole at the detail resolution.
 ///
