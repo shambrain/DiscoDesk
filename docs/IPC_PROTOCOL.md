@@ -314,7 +314,7 @@ feature frames to its own renderer in-process.
   "error": null,
   "monitorId": "\\\\?\\DISPLAY#...",
   "cacheRoot": "C:\\Users\\...\\DiscoDesk\\cache\\analysis",
-  "pipelineVersion": 5,
+  "pipelineVersion": 7,
   "analysis": {
     "source": { "sha256": "1321...", "width": 4124, "height": 2626,
                 "format": "jpg", "orientation": 1, "byteLen": 7061949 },
@@ -374,6 +374,21 @@ wallpaper (omitted when it could not be built):
 `scene` carries class-agnostic object proposals: ids are painted into the label plane, `0` is
 background, and `meanDepth`/`protected` are what the motion layer may use to bound movement. A
 client must show warnings rather than presenting a fallback as model output.
+
+`SetRenderSettings` accepts the explicit controls plus a named motion profile:
+
+```json
+{
+  "motionEnabled": true, "reducedMotion": false,
+  "intensity": 0.45, "parallax": 0.35, "breathing": 0.30, "particles": 0.25,
+  "frameRateLimit": 60, "quality": "balanced",
+  "profile": "balanced"          // calm | balanced | expressive | custom
+}
+```
+
+The profile scales the explicit values; it never overrides the reviewed 2% parallax and 1%
+breathing caps. A payload without `profile` is treated as `custom`, so an older client keeps
+exactly the values it sent.
 
 `GetRenderTelemetry` returns the adapter, the motion budget actually in force, the
 bounded timing percentiles and the audio state the renderer last saw:

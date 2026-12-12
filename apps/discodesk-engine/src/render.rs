@@ -296,6 +296,12 @@ impl RenderService {
                 // mapped deliberately rather than silently becoming Balanced.
                 _ => return Err("unknown render quality".to_owned()),
             },
+            profile: match payload.profile {
+                dd_ipc::MotionProfile::Calm => dd_renderer::MotionProfile::Calm,
+                dd_ipc::MotionProfile::Balanced => dd_renderer::MotionProfile::Balanced,
+                dd_ipc::MotionProfile::Expressive => dd_renderer::MotionProfile::Expressive,
+                dd_ipc::MotionProfile::Custom => dd_renderer::MotionProfile::Custom,
+            },
         }
         .sanitised()?;
         let mut inner = self
@@ -1389,6 +1395,7 @@ mod tests {
             particles: 1.0,
             frame_rate_limit: 24,
             quality: RenderQuality::Low,
+            profile: dd_ipc::MotionProfile::Custom,
         };
         service.apply_settings(&payload).expect("apply");
         let settings = service.settings().expect("settings");

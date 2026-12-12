@@ -28,7 +28,7 @@
 //! let settings = RenderSettings::default().sanitised()?;
 //! let image = SourceImage::from_rgb8(1, 1, &[10, 20, 30])?;
 //! let maps = dd_renderer::RenderMaps::from_visual_maps(&dd_analysis::build_maps(&[10, 20, 30], 1, 1))?;
-//! renderer.set_wallpaper(&image, &maps)?;
+//! renderer.set_wallpaper(&image, &maps, None)?;
 //! let mut response = VisualResponse::default();
 //! response.update(&AudioInput::silent(), 1.0 / 60.0);
 //! let frame = renderer.render((320, 180), &settings, settings.motion_budget(), &response, 0.0, 1.0 / 60.0)?;
@@ -55,7 +55,7 @@ pub use dock::{DockChrome, DockRenderer};
 pub use maps::RenderMaps;
 pub use renderer::{AdapterSummary, Frame, RenderError, Renderer, SourceImage, UploadStats};
 pub use scene::{LabelPlane, MAX_RENDER_OBJECTS, RenderLayer, RenderObject, SceneUpload};
-pub use settings::{FRAME_RATE_CHOICES, MotionBudget, Quality, RenderSettings};
+pub use settings::{FRAME_RATE_CHOICES, MotionBudget, MotionProfile, Quality, RenderSettings};
 pub use surface::{DesktopRenderer, DesktopView};
 pub use visualizer::{
     MAX_VISUALIZER_BARS, VISUALIZER_SPECTRUM_BINS, VISUALIZER_STYLE_COUNT,

@@ -1128,7 +1128,7 @@ impl Uniforms {
             if !object.enabled || object.protected || !budget.any_motion {
                 continue;
             }
-            let scale = object.layer.scale() * object.intensity.clamp(0.0, 1.0);
+            let scale = budget.layer_gain[object.layer.index()] * object.intensity.clamp(0.0, 1.0);
             // A per-object phase from the stable label index gives each object its own
             // direction without any per-frame randomness.
             let object_phase = phase + f32::from(object.label_index) * 2.399_963;
@@ -1287,6 +1287,7 @@ mod tests {
             breathing: 0.01,
             particles: 0.5,
             audio_gain: 0.5,
+            layer_gain: [1.0, 0.45, 0.18],
             any_motion: true,
         };
         let response = VisualResponse {

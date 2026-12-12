@@ -534,6 +534,22 @@ impl SelectWallpaperPayload {
     }
 }
 
+/// A named motion character. The profile scales the explicit controls; it never replaces
+/// them, so the engine and the renderer stay the single source of the hard caps.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum MotionProfile {
+    /// Restrained.
+    Calm,
+    /// The reviewed default.
+    #[default]
+    Balanced,
+    /// Stronger, still inside the same caps.
+    Expressive,
+    /// The explicit slider values, unscaled.
+    Custom,
+}
+
 /// The payload of the `SetRenderSettings` command.
 ///
 /// The wire shape mirrors `dd_renderer::RenderSettings`; the engine converts it.
@@ -558,6 +574,15 @@ pub struct SetRenderSettingsPayload {
     pub frame_rate_limit: u32,
     /// Preview quality.
     pub quality: RenderQuality,
+    /// Named motion character. Absent from an older client means `Custom`, which preserves
+    /// exactly the values it sent.
+    #[serde(default = "default_motion_profile")]
+    pub profile: MotionProfile,
+}
+
+/// The profile an older client's payload implies: its explicit values, unscaled.
+const fn default_motion_profile() -> MotionProfile {
+    MotionProfile::Custom
 }
 
 impl SetRenderSettingsPayload {
@@ -1371,6 +1396,7 @@ mod tests {
             particles: 0.1,
             frame_rate_limit: 30,
             quality: RenderQuality::Low,
+            profile: MotionProfile::Balanced,
         };
         assert!(matches!(
             payload.validate(),

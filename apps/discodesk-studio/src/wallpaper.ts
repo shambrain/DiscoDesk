@@ -7,6 +7,8 @@
  * state rather than a plausible-looking default.
  */
 
+export type MotionProfileView = 'calm' | 'balanced' | 'expressive' | 'custom';
+
 export type RenderSettings = {
   motionEnabled: boolean;
   reducedMotion: boolean;
@@ -16,6 +18,7 @@ export type RenderSettings = {
   particles: number;
   frameRateLimit: number;
   quality: 'low' | 'balanced' | 'high';
+  profile: MotionProfileView;
 };
 
 /** The defaults the engine ships with, identical to `dd_renderer::RenderSettings`. */
@@ -28,6 +31,7 @@ export const defaultRenderSettings: RenderSettings = {
   particles: 0.25,
   frameRateLimit: 60,
   quality: 'balanced',
+  profile: 'balanced',
 };
 
 export const FRAME_RATE_CHOICES = [15, 24, 30, 60] as const;

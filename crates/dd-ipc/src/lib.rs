@@ -42,7 +42,7 @@ pub use error::{ErrorCode, IpcError, IpcResult};
 pub use frame::{Frame, MAX_FRAME_BYTES};
 pub use protocol::{
     AudioSourceMode, Command, ErrorPayload, FrameRateCap, GetPreviewFramePayload,
-    GetVisualizerFramePayload, PROTOCOL_VERSION, RenderQuality, RequestEnvelope, ResponseEnvelope,
-    SelectWallpaperPayload, SetDockSettingsPayload, SetRenderSettingsPayload,
+    GetVisualizerFramePayload, MotionProfile, PROTOCOL_VERSION, RenderQuality, RequestEnvelope,
+    ResponseEnvelope, SelectWallpaperPayload, SetDockSettingsPayload, SetRenderSettingsPayload,
 };
 pub use transport::{Listener, Transport, connect, listener};

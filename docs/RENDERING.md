@@ -114,13 +114,18 @@ that audio is connected.
 - **Slew limit**: 2.5 units/second absolute, so a spike cannot move a value by more
   than `2.5 × dt`.
 - **Transients**: the onset flag raises a pulse that decays with a 120 ms constant;
-  an onset during silence is ignored.
+  an onset during silence is ignored, and a 140 ms cooldown stops a sustained onset
+  stream from retriggering every frame.
 - **Staleness**: no update for 250 ms ⇒ treated as silence. A stopped player, a
   removed device or a disconnected engine all decay instead of freezing.
 - **Hostile input**: NaN/infinity in any field becomes 0 before it can reach a uniform.
+- **Profiles**: Calm, Balanced, Expressive and Custom scale parallax, breathing, particles,
+  audio gain and the three layer gains before the hard caps are applied. Calm halves the
+  displacement; Expressive raises it 1.6× but can never exceed the reviewed 2% parallax and
+  1% breathing caps. Custom uses the explicit slider values unchanged.
 
-Sixteen unit tests cover silence, transients, decay to zero, stale audio, clamping,
-determinism and the no-NaN guarantee.
+Seventeen unit tests cover silence, transients, the onset cooldown, decay to zero, stale
+audio, clamping, determinism, profile ordering and the no-NaN guarantee.
 
 ## 6. Frame pacing and cost
 

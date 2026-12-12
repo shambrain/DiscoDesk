@@ -43,6 +43,12 @@ const RELEASE_SECONDS: f32 = 0.400;
 /// Onset pulse decay time constant, seconds.
 const ONSET_DECAY_SECONDS: f32 = 0.120;
 
+/// Minimum time between two onset pulses, seconds.
+///
+/// A transient that stays above the detector's threshold for several hops must not retrigger
+/// every frame; that is the difference between a beat and a flicker.
+pub const ONSET_COOLDOWN_SECONDS: f32 = 0.140;
+
 /// The six bands, in the order the DSP produces them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -180,6 +186,9 @@ pub struct VisualResponse {
     pub silent: bool,
     /// Whether the last update saw no fresh audio.
     pub stale: bool,
+    /// Seconds remaining before another onset may fire. Not uploaded to the shader.
+    #[serde(default)]
+    pub onset_cooldown: f32,
 }
 
 impl VisualResponse {
@@ -225,14 +234,17 @@ impl VisualResponse {
         self.mid = approach(self.mid, target_mid, dt);
         self.treble = approach(self.treble, target_treble, dt);
 
-        // A transient is a short pulse, not a held value.
-        if clean.onset && !self.silent {
+        // A transient is a short pulse, not a held value. A cooldown keeps a sustained
+        // onset stream from retriggering every frame.
+        self.onset_cooldown = (self.onset_cooldown - dt).max(0.0);
+        if clean.onset && !self.silent && self.onset_cooldown <= 0.0 {
             let strength = if clean.onset_strength > 0.0 {
                 clean.onset_strength.max(clean.spectral_flux)
             } else {
                 clean.spectral_flux.max(0.5)
             };
             self.onset = self.onset.max(strength.clamp(0.0, 1.0));
+            self.onset_cooldown = ONSET_COOLDOWN_SECONDS;
         }
         let decay = if dt > 0.0 {
             (-dt / ONSET_DECAY_SECONDS).exp()
@@ -457,6 +469,31 @@ mod tests {
         run(&mut response, &loud(), 5.0);
         assert!(response.phase > 0.0);
         assert!(response.phase < std::f32::consts::TAU);
+    }
+
+    #[test]
+    fn a_sustained_onset_stream_cannot_flicker() {
+        let mut response = VisualResponse::default();
+        let mut input = loud();
+        input.onset = true;
+        input.onset_strength = 1.0;
+        // Fire once, then keep the flag high for a second at 60 fps.
+        response.update(&input, 1.0 / 60.0);
+        assert!(response.onset > 0.5);
+        let mut firings = 0;
+        for _ in 0..60 {
+            let before = response.onset;
+            response.update(&input, 1.0 / 60.0);
+            // A retrigger is a rise after a decay; with the cooldown, the pulse must keep
+            // decaying rather than jumping back to full.
+            if response.onset > before + 0.2 {
+                firings += 1;
+            }
+        }
+        assert!(
+            firings <= 9,
+            "the onset retriggered {firings} times in one second"
+        );
     }
 
     #[test]

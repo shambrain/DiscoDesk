@@ -455,6 +455,22 @@ export default function WallpaperPanel(): React.JSX.Element {
       ) : null}
 
       <div className="controls">
+        <label className="control">
+          <span className="control__label">Motion profile</span>
+          <select
+            className="control__select"
+            value={settings.profile}
+            disabled={!settings.motionEnabled}
+            onChange={(event) =>
+              update('profile', event.target.value as RenderSettings['profile'])
+            }
+          >
+            <option value="calm">Calm</option>
+            <option value="balanced">Balanced</option>
+            <option value="expressive">Expressive</option>
+            <option value="custom">Custom</option>
+          </select>
+        </label>
         <label className="control control--toggle">
           <input
             type="checkbox"

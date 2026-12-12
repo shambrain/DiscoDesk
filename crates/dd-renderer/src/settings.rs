@@ -40,6 +40,37 @@ impl Quality {
     }
 }
 
+/// A named motion character. The profile scales the explicit controls; it never replaces
+/// them, so a user who picks Calm and then raises intensity still gets a calm but stronger
+/// response.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum MotionProfile {
+    /// Restrained: half the displacement, most of the light.
+    Calm,
+    /// The reviewed default.
+    #[default]
+    Balanced,
+    /// Stronger, still inside the same hard caps.
+    Expressive,
+    /// The explicit slider values, unscaled.
+    Custom,
+}
+
+impl MotionProfile {
+    /// Per-profile multipliers for parallax, breathing, particles, audio and the three layer
+    /// gains. The caps in `motion_budget` still apply afterwards.
+    #[must_use]
+    pub const fn weights(self) -> (f32, f32, f32, f32, [f32; 3]) {
+        match self {
+            Self::Calm => (0.50, 0.60, 0.40, 0.80, [0.85, 0.30, 0.08]),
+            Self::Balanced => (1.00, 1.00, 1.00, 1.00, [1.00, 0.45, 0.18]),
+            Self::Expressive => (1.60, 1.50, 1.80, 1.20, [1.00, 0.55, 0.28]),
+            Self::Custom => (1.00, 1.00, 1.00, 1.00, [1.00, 0.45, 0.18]),
+        }
+    }
+}
+
 /// Everything the Studio can change about how the wallpaper moves.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -60,6 +91,9 @@ pub struct RenderSettings {
     pub frame_rate_limit: u32,
     /// Preview quality.
     pub quality: Quality,
+    /// Named motion character. Scales the explicit controls; never overrides the hard caps.
+    #[serde(default)]
+    pub profile: MotionProfile,
 }
 
 impl Default for RenderSettings {
@@ -75,6 +109,7 @@ impl Default for RenderSettings {
             particles: 0.25,
             frame_rate_limit: 60,
             quality: Quality::Balanced,
+            profile: MotionProfile::Balanced,
         }
     }
 }
@@ -87,7 +122,7 @@ pub const FRAME_RATE_CHOICES: [u32; 4] = [15, 24, 30, 60];
 /// Separate from [`RenderSettings`] so the mapping and the shader can depend on a
 /// value that is already guaranteed to be in range and already zeroed by
 /// `reduced_motion`. Nothing downstream has to re-check a switch.
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MotionBudget {
     /// Parallax displacement, in fractions of the image. 0..=0.02.
     pub parallax: f32,
@@ -97,8 +132,23 @@ pub struct MotionBudget {
     pub particles: f32,
     /// Audio gain, 0..=1.
     pub audio_gain: f32,
+    /// Per-layer share of the parallax: foreground, middle, background.
+    pub layer_gain: [f32; 3],
     /// Whether anything moves at all.
     pub any_motion: bool,
+}
+
+impl Default for MotionBudget {
+    fn default() -> Self {
+        Self {
+            parallax: 0.0,
+            breathing: 0.0,
+            particles: 0.0,
+            audio_gain: 0.0,
+            layer_gain: [1.0, 0.45, 0.18],
+            any_motion: false,
+        }
+    }
 }
 
 impl RenderSettings {
@@ -137,8 +187,13 @@ impl RenderSettings {
     /// on purpose and are the numbers that were visually reviewed.
     #[must_use]
     pub fn motion_budget(&self) -> MotionBudget {
+        let (parallax_weight, breathing_weight, particle_weight, audio_weight, layer_gain) =
+            self.profile.weights();
         if !self.motion_enabled {
-            return MotionBudget::default();
+            return MotionBudget {
+                layer_gain,
+                ..MotionBudget::default()
+            };
         }
         if self.reduced_motion {
             // Reduced motion keeps a whisper of audio-driven light but no
@@ -148,16 +203,19 @@ impl RenderSettings {
                 parallax: 0.0,
                 breathing: 0.0,
                 particles: 0.0,
-                audio_gain: 0.12 * self.intensity,
+                audio_gain: (0.12 * self.intensity * audio_weight).min(1.0),
+                layer_gain,
                 any_motion: false,
             };
         }
         MotionBudget {
-            parallax: 0.020 * self.parallax * self.intensity,
-            breathing: 0.010 * self.breathing * self.intensity,
+            // The profile scales the user's controls, but the reviewed caps still win.
+            parallax: (0.020 * self.parallax * self.intensity * parallax_weight).min(0.020),
+            breathing: (0.010 * self.breathing * self.intensity * breathing_weight).min(0.010),
             // Particles, like every other effect, are off at zero intensity.
-            particles: self.particles * self.intensity,
-            audio_gain: self.intensity,
+            particles: (self.particles * self.intensity * particle_weight).min(1.0),
+            audio_gain: (self.intensity * audio_weight).min(1.0),
+            layer_gain,
             any_motion: true,
         }
     }
@@ -319,6 +377,58 @@ mod tests {
         assert_eq!(budget.breathing, 0.0);
         assert_eq!(budget.audio_gain, 0.0);
         assert_eq!(budget.particles, 0.0);
+    }
+
+    #[test]
+    fn profiles_scale_the_controls_without_breaking_the_caps() {
+        // Below saturation, so the profile multipliers are visible rather than clipped by
+        // the hard caps.
+        let base = RenderSettings {
+            intensity: 0.5,
+            parallax: 0.5,
+            breathing: 0.5,
+            particles: 0.5,
+            ..RenderSettings::default()
+        };
+        let calm = RenderSettings {
+            profile: MotionProfile::Calm,
+            ..base.clone()
+        }
+        .motion_budget();
+        let balanced = RenderSettings {
+            profile: MotionProfile::Balanced,
+            ..base.clone()
+        }
+        .motion_budget();
+        let expressive = RenderSettings {
+            profile: MotionProfile::Expressive,
+            ..base
+        }
+        .motion_budget();
+        assert!(calm.parallax < balanced.parallax);
+        assert!(balanced.parallax < expressive.parallax);
+        assert!(calm.particles < balanced.particles);
+        assert!(balanced.particles < expressive.particles);
+        // The reviewed cap still wins, even for Expressive.
+        assert!(expressive.parallax <= 0.020 + 1e-6);
+        assert!(expressive.breathing <= 0.010 + 1e-6);
+        // Foreground always moves at least as much as the background.
+        for budget in [calm, balanced, expressive] {
+            assert!(budget.layer_gain[0] >= budget.layer_gain[1]);
+            assert!(budget.layer_gain[1] >= budget.layer_gain[2]);
+            assert!(budget.layer_gain[2] > 0.0);
+        }
+    }
+
+    #[test]
+    fn a_custom_profile_keeps_the_explicit_values() {
+        let custom = RenderSettings {
+            profile: MotionProfile::Custom,
+            ..RenderSettings::default()
+        }
+        .motion_budget();
+        let balanced = RenderSettings::default().motion_budget();
+        assert_eq!(custom, balanced);
     }
 
     #[test]

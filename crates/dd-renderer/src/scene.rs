@@ -32,13 +32,13 @@ pub enum RenderLayer {
 }
 
 impl RenderLayer {
-    /// The share of the parallax budget this layer may use.
+    /// Index into [`crate::MotionBudget::layer_gain`].
     #[must_use]
-    pub const fn scale(self) -> f32 {
+    pub const fn index(self) -> usize {
         match self {
-            Self::Foreground => 1.0,
-            Self::Middle => 0.45,
-            Self::Background => 0.18,
+            Self::Foreground => 0,
+            Self::Middle => 1,
+            Self::Background => 2,
         }
     }
 }
@@ -198,9 +198,8 @@ mod tests {
     }
 
     #[test]
-    fn layer_scales_are_ordered_foreground_to_background() {
-        assert!(RenderLayer::Foreground.scale() > RenderLayer::Middle.scale());
-        assert!(RenderLayer::Middle.scale() > RenderLayer::Background.scale());
-        assert!(RenderLayer::Background.scale() > 0.0);
+    fn layer_indices_are_ordered_foreground_to_background() {
+        assert!(RenderLayer::Foreground.index() < RenderLayer::Middle.index());
+        assert!(RenderLayer::Middle.index() < RenderLayer::Background.index());
     }
 }

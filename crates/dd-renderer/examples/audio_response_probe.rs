@@ -59,6 +59,7 @@ fn main() -> Result<(), String> {
         breathing: 0.0,
         particles: 0.0,
         audio_gain: 1.0,
+        layer_gain: [1.0, 0.45, 0.18],
         any_motion: true,
     };
     let silent = VisualResponse::default();
@@ -71,6 +72,7 @@ fn main() -> Result<(), String> {
         phase: 0.0,
         silent: false,
         stale: false,
+        onset_cooldown: 0.0,
     };
 
     let quiet = renderer

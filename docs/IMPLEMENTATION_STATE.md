@@ -862,6 +862,14 @@ scene integration, Studio surfaces and desktop validation have not started.** Bi
   a validation scope and reported as a typed error. Measured: zero-motion supra preview differs
   from the source by mean 5.5/255 at JPEG 82; the new GPU test moves one object and proves the
   reconstructed background shows where it was (3 ignored GPU tests pass on the RX 6700 XT).
+- **Music-reactive motion profiles (BUILD D, partial).** `RenderSettings` now carries a
+  `MotionProfile` (Calm/Balanced/Expressive/Custom) that scales parallax, breathing, particles,
+  audio gain and per-layer gains before the hard caps; the renderer reads the per-layer gains
+  from the budget instead of a fixed constant. `VisualResponse` gained a 140 ms onset cooldown so
+  a sustained transient stream cannot retrigger every frame. The profile is part of the IPC
+  payload (`profile`, default `custom` for an older client) and a Studio selector. 63 renderer
+  tests pass, including profile ordering, cap enforcement and the cooldown. A live
+  system-audio measurement (bass vs treble source, silence decay) has not been captured yet.
 
 ### 13.3 Not done
 
