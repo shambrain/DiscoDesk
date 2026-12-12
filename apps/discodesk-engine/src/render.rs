@@ -1019,6 +1019,8 @@ impl RenderService {
                 "breathing": inner.settings.motion_budget().breathing,
                 "particles": inner.settings.motion_budget().particles,
                 "audioGain": inner.settings.motion_budget().audio_gain,
+                "layerGain": inner.settings.motion_budget().layer_gain,
+                "profile": inner.settings.profile,
                 "anyMotion": inner.settings.motion_budget().any_motion,
             },
             "adapter": adapter,

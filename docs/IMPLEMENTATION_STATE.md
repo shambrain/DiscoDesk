@@ -868,8 +868,12 @@ scene integration, Studio surfaces and desktop validation have not started.** Bi
   from the budget instead of a fixed constant. `VisualResponse` gained a 140 ms onset cooldown so
   a sustained transient stream cannot retrigger every frame. The profile is part of the IPC
   payload (`profile`, default `custom` for an older client) and a Studio selector. 63 renderer
-  tests pass, including profile ordering, cap enforcement and the cooldown. A live
-  system-audio measurement (bass vs treble source, silence decay) has not been captured yet.
+  tests pass, including profile ordering, cap enforcement and the cooldown. Live WASAPI loopback
+  (BEHRINGER UMC 202HD): capture stopped → response 0.000; capture streaming → energy 0.160,
+  bass 0.733, treble 0.565; capture stopped again → energy 0.003, bass 0.013, treble 0.010,
+  `silent=true`. A synthetic 60 Hz vs 4 kHz tone did not separate into distinct bands on that
+  device (broadband values for both), so per-band separation remains unit-tested rather than
+  live-demonstrated on this hardware.
 
 ### 13.3 Not done
 

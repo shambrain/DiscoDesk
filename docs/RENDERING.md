@@ -127,6 +127,13 @@ that audio is connected.
 Seventeen unit tests cover silence, transients, the onset cooldown, decay to zero, stale
 audio, clamping, determinism, profile ordering and the no-NaN guarantee.
 
+Measured live on the reference machine (WASAPI loopback of a BEHRINGER UMC 202HD): with
+capture stopped the smoothed response is `energy 0.000`; with capture streaming the device's
+own noise produced `energy 0.160, bass 0.733, treble 0.565`; stopping capture decayed it to
+`energy 0.003, bass 0.013, treble 0.010` with `silent: true`. A synthetic 60 Hz versus 4 kHz
+tone did **not** separate into distinct bands on that loopback device — both produced
+broadband band values — so band separation is evidenced by unit tests, not by that run.
+
 ## 6. Frame pacing and cost
 
 - **Offscreen only.** No surface, no swapchain, no vsync at Gate 2 (there is no window
