@@ -898,6 +898,13 @@ scene integration, Studio surfaces and desktop validation have not started.** Bi
   measured: CPU/GPU memory via a profiler, full-corpus quality metrics, audio-response latency
   end to end. The composite is rebuilt on a cache hit because the full-resolution plate is not
   cached.
+- **Desktop hosting re-checked (BUILD H, blocked).** On the reference machine the host starts,
+  creates one surface for the 3440×1440 display, uploads the 5120×2880 wallpaper in 3 ms and
+  presents **203 frames in 6 s**, then stops cleanly with no orphan engine process. But the
+  status reports `visible: false`, `compositing: "not-verified"` and `dedicatedLayer: false`, so
+  the animated image is **not** verified behind the desktop icons under the current shell
+  (Seelen UI / PecoFence / Windhawk). This matches the earlier Gate 3 blocker; AI-S10 stays
+  blocked and is not claimed.
 
 ### 13.3 Not done
 
