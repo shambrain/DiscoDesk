@@ -119,6 +119,10 @@ struct Cli {
     #[arg(long, value_name = "JSON")]
     settings: Option<String>,
 
+    /// Read the settings JSON patch from a file. Avoids shell quoting problems on Windows.
+    #[arg(long, value_name = "PATH")]
+    settings_file: Option<String>,
+
     /// Print the desktop host status and exit.
     #[arg(long)]
     host_status: bool,
@@ -313,6 +317,7 @@ fn run(cli: &Cli, endpoint: &str) -> Result<ExitCode, String> {
         || cli.reduced_motion.is_some()
         || cli.intensity.is_some()
         || cli.settings.is_some()
+        || cli.settings_file.is_some()
     {
         let telemetry = request(transport.as_mut(), request_id, "GetRenderTelemetry", None)?;
         let mut settings = telemetry
@@ -333,8 +338,18 @@ fn run(cli: &Cli, endpoint: &str) -> Result<ExitCode, String> {
             }
             settings["intensity"] = serde_json::json!(value);
         }
-        if let Some(raw) = &cli.settings {
-            let patch: Value = serde_json::from_str(raw)
+        let raw = if let Some(raw) = &cli.settings {
+            Some(raw.clone())
+        } else if let Some(path) = &cli.settings_file {
+            Some(
+                std::fs::read_to_string(path)
+                    .map_err(|err| format!("could not read {path}: {err}"))?,
+            )
+        } else {
+            None
+        };
+        if let Some(raw) = raw {
+            let patch: Value = serde_json::from_str(&raw)
                 .map_err(|err| format!("--settings is not valid JSON: {err}"))?;
             let Value::Object(patch) = patch else {
                 return Err("--settings must be a JSON object".to_owned());

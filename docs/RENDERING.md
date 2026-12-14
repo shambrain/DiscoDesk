@@ -164,6 +164,28 @@ Preview 1280×814 (balanced) of a 4124×2626 wallpaper.
 These are **CPU-side** numbers for one frame on one adapter. They are not a claim
 about total system GPU utilisation, and no other hardware has been measured.
 
+### Object path, measured after the AI scene landed
+
+Reference 5120×2880 supra wallpaper, 12 scene objects, 6 cutouts, 45% of the frame
+reconstructed, expressive profile (2% parallax cap), preview 1920×1080:
+
+| Metric | Value |
+|---|---|
+| p50 frame (submit + readback) | **2.46 ms** |
+| p95 frame | **3.01 ms** |
+| Worst frame | 14.71 ms |
+| Wallpaper upload | 22.2 ms / 59.0 MB |
+| Cached load (decode + composite rebuild) | **1067 ms** |
+| Composite build | 453-478 ms |
+| Cached maps + segmentation time reported by the analysis | 650.9 ms |
+
+The object path costs one background-plate sample plus one label and one wallpaper sample per
+moving object (six here) and stays inside a 60 fps budget at 1080p. The cached load still
+rebuilds the composite, because the full-resolution background plate is derived data that is
+not stored in the analysis cache; that is the dominant cost of switching back to a wallpaper.
+GPU memory is bounded by two full-resolution RGBA textures plus the maps and the detail label
+plane (about 120 MB for this source), not by the frame rate.
+
 ## 7. Studio preview
 
 `docs/ADR/0014` explains why the Studio shows engine-rendered frames rather than a
@@ -179,6 +201,7 @@ the user when desktop hosting is not part of this milestone.
 | Motion on/off | `motionEnabled` → zero motion budget |
 | Reduced motion | removes parallax, breathing, particles |
 | Reaction / Parallax / Breathing / Particles | 0..1 sliders, debounced 180 ms, applied to the live renderer |
+| Motion profile | Calm / Balanced / Expressive / Custom scales the sliders before the caps |
 | Frame rate | 15/24/30/60, changes the render interval |
 | Preview quality | changes the preview size (measured: balanced → 1280×814, high → 1920×1222) |
 | Re-analyse | `AnalyzeWallpaper` with `CacheMode::Recompute` |

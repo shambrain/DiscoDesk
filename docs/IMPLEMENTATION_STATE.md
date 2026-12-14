@@ -890,6 +890,14 @@ scene integration, Studio surfaces and desktop validation have not started.** Bi
   (depth 99,060,839; SlimSAM 39,833,906) and `active` on `DirectMLExecutionProvider`, warmed up
   on a background thread at startup. A Studio Models panel shows the same facts. Explicit
   install/removal and hash verification actions are not wired to the UI yet.
+- **Performance on the target hardware (BUILD G, partial).** Reference 5120×2880 supra, 12
+  objects / 6 cutouts / 45% reconstructed, expressive profile, 1920×1080 preview: frame p50
+  **2.46 ms**, p95 **3.01 ms**, worst 14.71 ms; wallpaper upload 22.2 ms / 59.0 MB; cached load
+  1067 ms (decode + 453-478 ms composite rebuild); cached analysis compute 650.9 ms. The 45%
+  reconstructed case also showed the hole-budget guard skipping four large proposals. Not yet
+  measured: CPU/GPU memory via a profiler, full-corpus quality metrics, audio-response latency
+  end to end. The composite is rebuilt on a cache hit because the full-resolution plate is not
+  cached.
 
 ### 13.3 Not done
 
