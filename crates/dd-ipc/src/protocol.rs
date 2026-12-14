@@ -105,6 +105,10 @@ pub enum Command {
     GetRenderTelemetry,
     /// Ask for one preview frame rendered by the engine's GPU renderer (Gate 2).
     GetPreviewFrame,
+    /// Replace the stored user corrections for the selected wallpaper.
+    SetSceneCorrections,
+    /// Ask for the model registry, on-disk state and active execution providers.
+    GetModelStatus,
     /// Ask for one visualizer frame driven by the live audio features (Phase 4).
     GetVisualizerFrame,
     /// Start hosting the animated wallpaper behind the desktop icons (Gate 3).
@@ -157,6 +161,8 @@ impl Command {
             Self::SetRenderSettings => "SetRenderSettings",
             Self::GetRenderTelemetry => "GetRenderTelemetry",
             Self::GetPreviewFrame => "GetPreviewFrame",
+            Self::SetSceneCorrections => "SetSceneCorrections",
+            Self::GetModelStatus => "GetModelStatus",
             Self::GetVisualizerFrame => "GetVisualizerFrame",
             Self::StartDesktopHost => "StartDesktopHost",
             Self::StopDesktopHost => "StopDesktopHost",
@@ -199,6 +205,8 @@ impl Command {
             "SetRenderSettings" => Ok(Self::SetRenderSettings),
             "GetRenderTelemetry" => Ok(Self::GetRenderTelemetry),
             "GetPreviewFrame" => Ok(Self::GetPreviewFrame),
+            "SetSceneCorrections" => Ok(Self::SetSceneCorrections),
+            "GetModelStatus" => Ok(Self::GetModelStatus),
             "GetVisualizerFrame" => Ok(Self::GetVisualizerFrame),
             "StartDesktopHost" => Ok(Self::StartDesktopHost),
             "StopDesktopHost" => Ok(Self::StopDesktopHost),
@@ -240,6 +248,8 @@ impl Command {
             Self::SetRenderSettings,
             Self::GetRenderTelemetry,
             Self::GetPreviewFrame,
+            Self::SetSceneCorrections,
+            Self::GetModelStatus,
             Self::GetVisualizerFrame,
             Self::StartDesktopHost,
             Self::StopDesktopHost,
@@ -534,6 +544,102 @@ impl SelectWallpaperPayload {
     }
 }
 
+/// A compositing layer on the wire.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SceneLayerWire {
+    /// Nearer than the scene average.
+    Foreground,
+    /// Around the scene average.
+    Middle,
+    /// Farther than the scene average.
+    Background,
+    /// No reliable depth.
+    Uncertain,
+}
+
+/// One object's user overrides, as sent by the Studio.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SceneObjectCorrectionPayload {
+    /// Stable scene object id.
+    pub id: u16,
+    /// Show or hide the object.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub visible: Option<bool>,
+    /// Protect the object from motion.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protected: Option<bool>,
+    /// Assign a layer by hand.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layer: Option<SceneLayerWire>,
+    /// Allow or forbid motion.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub motion_enabled: Option<bool>,
+    /// Per-object motion multiplier, `0..=1`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub intensity: Option<f32>,
+}
+
+/// The payload of the `SetSceneCorrections` command.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SetSceneCorrectionsPayload {
+    /// The source image these corrections belong to.
+    pub source_sha256: String,
+    /// One record per corrected object.
+    pub objects: Vec<SceneObjectCorrectionPayload>,
+}
+
+impl SetSceneCorrectionsPayload {
+    /// Validates the payload before it can reach the store.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`IpcError::InvalidArgument`] for a malformed hash, a zero or duplicate id, too
+    /// many records, or a non-finite / out-of-range intensity.
+    pub fn validate(&self) -> Result<(), IpcError> {
+        if self.source_sha256.len() != 64
+            || !self
+                .source_sha256
+                .bytes()
+                .all(|byte| byte.is_ascii_hexdigit())
+        {
+            return Err(IpcError::InvalidArgument(
+                "sourceSha256 must be 64 hex characters".to_owned(),
+            ));
+        }
+        if self.objects.len() > 255 {
+            return Err(IpcError::InvalidArgument(
+                "at most 255 object corrections are supported".to_owned(),
+            ));
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        for object in &self.objects {
+            if object.id == 0 {
+                return Err(IpcError::InvalidArgument(
+                    "object id 0 is the background".to_owned(),
+                ));
+            }
+            if !seen.insert(object.id) {
+                return Err(IpcError::InvalidArgument(format!(
+                    "object id {} is corrected twice",
+                    object.id
+                )));
+            }
+            if let Some(intensity) = object.intensity
+                && (!intensity.is_finite() || !(0.0..=1.0).contains(&intensity))
+            {
+                return Err(IpcError::InvalidArgument(format!(
+                    "object {} intensity must be within 0..=1",
+                    object.id
+                )));
+            }
+        }
+        Ok(())
+    }
+}
+
 /// A named motion character. The profile scales the explicit controls; it never replaces
 /// them, so the engine and the renderer stay the single source of the hard caps.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -550,8 +656,7 @@ pub enum MotionProfile {
     Custom,
 }
 
-/// The payload of the `SetRenderSettings` command.
-///
+/// The payload of the `SetRenderSettings` command.///
 /// The wire shape mirrors `dd_renderer::RenderSettings`; the engine converts it.
 /// Every value is checked here as well as in the renderer, because the protocol is
 /// the boundary where hostile input arrives.
@@ -853,6 +958,10 @@ impl RequestEnvelope {
                     payload.validate()?;
                 }
             }
+            Command::SetSceneCorrections => {
+                let payload = self.typed_payload::<SetSceneCorrectionsPayload>(command)?;
+                payload.validate()?;
+            }
             Command::SetDockSettings => {
                 let payload = self.typed_payload::<SetDockSettingsPayload>(command)?;
                 payload.validate()?;
@@ -871,6 +980,7 @@ impl RequestEnvelope {
             | Command::AnalyzeWallpaper
             | Command::GetAnalysis
             | Command::GetRenderTelemetry
+            | Command::GetModelStatus
             | Command::StartDesktopHost
             | Command::StopDesktopHost
             | Command::GetDesktopHostStatus

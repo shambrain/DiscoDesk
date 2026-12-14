@@ -369,6 +369,34 @@ impl<C: Connector> EngineClient<C> {
         )
     }
 
+    /// Replaces the stored scene corrections for the selected wallpaper.
+    ///
+    /// # Errors
+    ///
+    /// Returns the transport or protocol error from the exchange, or a validation error for a
+    /// malformed record.
+    pub fn set_scene_corrections(
+        &self,
+        corrections: &dd_ipc::SetSceneCorrectionsPayload,
+    ) -> Result<serde_json::Value, IpcError> {
+        corrections.validate()?;
+        self.request_result(
+            Command::SetSceneCorrections,
+            Some(serde_json::to_value(corrections).map_err(|err| {
+                IpcError::MalformedPayload(format!("could not encode the corrections: {err}"))
+            })?),
+        )
+    }
+
+    /// The model registry, on-disk state and active execution providers.
+    ///
+    /// # Errors
+    ///
+    /// Returns the transport or protocol error from the exchange.
+    pub fn model_status(&self) -> Result<serde_json::Value, IpcError> {
+        self.request_result(Command::GetModelStatus, None)
+    }
+
     /// Renderer state, adapter and frame timings.
     ///
     /// # Errors

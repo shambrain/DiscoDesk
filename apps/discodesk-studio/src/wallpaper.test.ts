@@ -221,6 +221,41 @@ describe('describeAnalysis', () => {
     const view = describeAnalysis({ state: 'ready', analysis: { scene: {}, composite: 'nope' } });
     expect(view.composite).toBeUndefined();
   });
+  it('reads stored corrections and rejects a malformed record', () => {
+    const sha = 'ab'.repeat(32);
+    const view = describeAnalysis({
+      state: 'ready',
+      analysis: { scene: {} },
+      corrections: {
+        version: 1,
+        sourceSha256: sha,
+        objects: [
+          {
+            id: 2,
+            visible: true,
+            protected: true,
+            layer: 'foreground',
+            motionEnabled: false,
+            intensity: 0.4,
+          },
+          { id: 0 },
+        ],
+      },
+    });
+    expect(view.corrections?.sourceSha256).toBe(sha);
+    expect(view.corrections?.objects).toHaveLength(1);
+    expect(view.corrections?.objects[0]?.protected).toBe(true);
+    expect(view.corrections?.objects[0]?.motionEnabled).toBe(false);
+    expect(view.corrections?.objects[0]?.intensity).toBe(0.4);
+
+    const bad = describeAnalysis({
+      state: 'ready',
+      analysis: { scene: {} },
+      corrections: { version: 1, sourceSha256: 'nope', objects: [] },
+    });
+    expect(bad.corrections).toBeUndefined();
+  });
+
   it('accepts only a real PNG preview and ignores anything else', () => {
     const png = 'data:image/png;base64,' + 'A'.repeat(64);
     const good = describeAnalysis({ state: 'ready', analysis: { scene: {}, scenePreview: png } });

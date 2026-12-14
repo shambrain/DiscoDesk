@@ -33,6 +33,7 @@
 
 #![forbid(unsafe_code)]
 
+mod corrections;
 mod desktop;
 mod dock;
 mod render;
@@ -280,6 +281,15 @@ fn run(cli: &Cli) -> Result<ExitCode, String> {
             None
         }
     };
+
+    // Warm the installed models on a background thread: the first wallpaper analysis should
+    // not pay the cold encoder cost, and startup must not wait for the warm-up.
+    if let Some(service) = &render {
+        let warm = Arc::clone(service);
+        let _ = std::thread::Builder::new()
+            .name("dd-model-warmup".to_owned())
+            .spawn(move || warm.warm_models());
+    }
 
     // Gate 3: desktop hosting is opt-in. Nothing is placed behind the icons until a
     // client asks, so starting the engine never changes the desktop by itself.
@@ -721,6 +731,10 @@ fn handle(
             with_render(render, request_id, |service| service.telemetry_json())
         }
 
+        Command::GetModelStatus => {
+            with_render(render, request_id, |service| service.model_status_json())
+        }
+
         Command::GetPreviewFrame => {
             let quality = payload
                 .cloned()
@@ -742,6 +756,26 @@ fn handle(
                     "ageMs": frame.age_ms,
                 }))
             })
+        }
+
+        Command::SetSceneCorrections => {
+            let parsed = payload.cloned().and_then(|value| {
+                serde_json::from_value::<dd_ipc::SetSceneCorrectionsPayload>(value).ok()
+            });
+            match parsed {
+                Some(parsed) => match parsed.validate() {
+                    Ok(()) => with_render(render, request_id, |service| {
+                        let corrections = render::corrections_from(&parsed);
+                        service.set_corrections(&corrections)?;
+                        service.analysis_json()
+                    }),
+                    Err(err) => invalid_argument(request_id, &err.to_string()),
+                },
+                None => invalid_argument(
+                    request_id,
+                    "SetSceneCorrections requires a validated payload",
+                ),
+            }
         }
 
         Command::GetVisualizerFrame => {

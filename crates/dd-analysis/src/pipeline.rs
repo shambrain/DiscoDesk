@@ -51,7 +51,9 @@ pub use crate::heuristic::DepthEstimator;
 ///     graph and foreground/middle/background assignment; depth `0` means "no evidence".
 /// v7: segmentation runs at a bounded detail resolution (long edge 1024) and the result
 ///     carries a detail label plane for compositing; the cache payload has nine planes.
-pub const PIPELINE_VERSION: u32 = 7;
+/// v8: stored user corrections are applied after segmentation and their revision is part of
+///     the cache key.
+pub const PIPELINE_VERSION: u32 = 8;
 
 /// Long edge of the detail label plane used for compositing.
 ///
@@ -268,6 +270,8 @@ pub struct AnalysisPipeline {
     /// Optional object segmentation. Absent means the scene metadata says `none` and no
     /// object plane is produced; the visual maps are unaffected either way.
     segmenter: Option<Arc<dyn ObjectSegmenter>>,
+    /// Stored user corrections, applied after segmentation and keyed by the source hash.
+    corrections: Option<Arc<dyn crate::corrections::CorrectionStore>>,
 }
 
 impl std::fmt::Debug for AnalysisPipeline {
@@ -307,6 +311,7 @@ impl AnalysisPipeline {
             settings,
             depth: Arc::new(LuminanceHeuristic),
             segmenter: None,
+            corrections: None,
         })
     }
 
@@ -321,6 +326,16 @@ impl AnalysisPipeline {
     #[must_use]
     pub fn with_segmenter(mut self, segmenter: Arc<dyn ObjectSegmenter>) -> Self {
         self.segmenter = Some(segmenter);
+        self
+    }
+
+    /// Adds stored user corrections. Their revision enters the cache key.
+    #[must_use]
+    pub fn with_corrections(
+        mut self,
+        corrections: Arc<dyn crate::corrections::CorrectionStore>,
+    ) -> Self {
+        self.corrections = Some(corrections);
         self
     }
 
@@ -339,10 +354,17 @@ impl AnalysisPipeline {
     /// The cache key this pipeline would use for `source_bytes`.
     #[must_use]
     pub fn key_for(&self, source_bytes: &[u8]) -> String {
+        // The corrections revision is part of the identity: editing a protection or layer
+        // must not reuse the scene produced before the edit.
+        let revision = self
+            .corrections
+            .as_ref()
+            .map_or(0, |store| store.revision(&sha256_hex(source_bytes)));
+        let fingerprint = format!("{};corrections={revision}", self.settings.fingerprint());
         AnalysisCache::key(
             source_bytes,
             PIPELINE_VERSION,
-            &self.settings.fingerprint(),
+            &fingerprint,
             self.depth.model_id(),
             self.depth.model_version(),
             self.segmenter
@@ -583,7 +605,7 @@ impl AnalysisPipeline {
         let detail_height = ((u64::from(decoded.height) * u64::from(detail_width))
             / u64::from(decoded.width.max(1)))
         .max(1) as u32;
-        let (scene, labels, detail) = match &self.segmenter {
+        let (mut scene, labels, detail) = match &self.segmenter {
             Some(segmenter) => match segmenter.segment(
                 &decoded.rgb,
                 decoded.width,
@@ -640,6 +662,22 @@ impl AnalysisPipeline {
                 SceneMeta::empty_labels(detail_width, detail_height),
             ),
         };
+
+        // Stored user corrections are applied after segmentation, never written into the model
+        // result. A correction for an object the new scene no longer contains is reported and
+        // ignored rather than transferred to a different object.
+        if let Some(store) = &self.corrections {
+            let source_sha = sha256_hex(bytes);
+            if let Some(corrections) = store.load(&source_sha) {
+                let applied = corrections.apply(&mut scene);
+                let stale = corrections.objects.len().saturating_sub(applied);
+                if stale > 0 {
+                    warnings.push(format!(
+                        "{stale} stored correction(s) refer to objects that no longer exist and were ignored"
+                    ));
+                }
+            }
+        }
 
         let result = AnalysisResult {
             meta: AnalysisMeta {
@@ -1448,6 +1486,106 @@ mod tests {
         assert_eq!(second.cache, CacheStatus::Hit);
         assert_eq!(second.result.detail.data, first.result.detail.data);
         assert_eq!(second.result.meta.scene, first.result.meta.scene);
+    }
+
+    struct MemoryCorrections {
+        record: std::sync::Mutex<Option<crate::corrections::SceneCorrections>>,
+        revision: std::sync::atomic::AtomicU64,
+    }
+
+    impl MemoryCorrections {
+        fn new() -> Self {
+            Self {
+                record: std::sync::Mutex::new(None),
+                revision: std::sync::atomic::AtomicU64::new(0),
+            }
+        }
+
+        fn set(&self, record: crate::corrections::SceneCorrections) {
+            if let Ok(mut slot) = self.record.lock() {
+                *slot = Some(record);
+            }
+            self.revision
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    impl crate::corrections::CorrectionStore for MemoryCorrections {
+        fn load(&self, _sha: &str) -> Option<crate::corrections::SceneCorrections> {
+            self.record.lock().ok().and_then(|slot| slot.clone())
+        }
+
+        fn revision(&self, _sha: &str) -> u64 {
+            self.revision.load(std::sync::atomic::Ordering::SeqCst)
+        }
+    }
+
+    fn correction(id: u16, protected: bool) -> crate::corrections::SceneCorrections {
+        crate::corrections::SceneCorrections {
+            version: crate::corrections::CORRECTIONS_VERSION,
+            source_sha256: "a".repeat(64),
+            objects: vec![crate::corrections::ObjectCorrection {
+                id,
+                visible: None,
+                protected: Some(protected),
+                layer: None,
+                motion_enabled: None,
+                intensity: None,
+            }],
+        }
+    }
+
+    #[test]
+    fn stored_corrections_are_applied_and_change_the_cache_key() {
+        let root = TempRoot::new("corrections");
+        let store = Arc::new(MemoryCorrections::new());
+        let pipeline = root
+            .pipeline(AnalysisSettings::default())
+            .with_segmenter(Arc::new(FakeSegmenter { fail: false }))
+            .with_corrections(store.clone());
+        let bytes = png(160, 90);
+        let before = pipeline.analyze_bytes(&bytes).expect("first");
+        assert!(!before.result.meta.scene.objects[0].protected);
+
+        store.set(correction(1, true));
+        let key_after = pipeline.key_for(&bytes);
+        assert_ne!(key_after, before.cache_key, "the revision enters the key");
+        let after = pipeline.analyze_bytes(&bytes).expect("second");
+        assert_eq!(after.cache, CacheStatus::Miss);
+        let object = &after.result.meta.scene.objects[0];
+        assert!(object.protected);
+        assert_eq!(object.motion, crate::scene::MotionState::Protected);
+    }
+
+    #[test]
+    fn a_stale_correction_is_reported_and_ignored() {
+        let root = TempRoot::new("corrections-stale");
+        let store = Arc::new(MemoryCorrections::new());
+        store.set(correction(99, true));
+        let pipeline = root
+            .pipeline(AnalysisSettings::default())
+            .with_segmenter(Arc::new(FakeSegmenter { fail: false }))
+            .with_corrections(store);
+        let outcome = pipeline.analyze_bytes(&png(96, 54)).expect("analysis");
+        assert!(
+            outcome
+                .result
+                .meta
+                .warnings
+                .iter()
+                .any(|warning| warning.contains("no longer exist")),
+            "{:?}",
+            outcome.result.meta.warnings
+        );
+        assert!(
+            outcome
+                .result
+                .meta
+                .scene
+                .objects
+                .iter()
+                .all(|object| !object.protected)
+        );
     }
 
     #[test]

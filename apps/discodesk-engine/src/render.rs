@@ -29,9 +29,10 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 use std::time::Instant;
 
+use crate::corrections::FileCorrections;
 use dd_analysis::{
-    AnalysisPipeline, AnalysisResult, AnalysisSettings, CacheMode, CacheStatus, DepthEstimator,
-    ObjectSegmenter, SceneLayer,
+    AnalysisPipeline, AnalysisResult, AnalysisSettings, CacheMode, CacheStatus, CorrectionStore,
+    DepthEstimator, ObjectSegmenter, SceneCorrections, SceneLayer,
 };
 use dd_ipc::{RenderQuality, SetRenderSettingsPayload};
 use dd_platform::{WallpaperSnapshot, default_source};
@@ -188,6 +189,13 @@ pub struct RenderService {
     depth: Option<Arc<dd_inference::DepthAnything>>,
     /// The object segmenter, when both of its files are installed and it opened.
     segmenter: Option<Arc<dd_inference::SlimSam>>,
+    /// Stored user corrections, keyed by source hash.
+    corrections: Option<Arc<FileCorrections>>,
+    depth_provider: Option<String>,
+    depth_error: Option<String>,
+    segmenter_provider: Option<String>,
+    segmenter_error: Option<String>,
+    warmed: Arc<std::sync::atomic::AtomicBool>,
     inner: Mutex<Inner>,
     job: Mutex<Option<AnalysisJob>>,
     /// A selection made while a job was running. It replaces the running job as soon as the
@@ -211,8 +219,14 @@ impl RenderService {
     ///
     /// Returns a message when the analysis cache cannot be opened.
     pub fn new(settings: RenderSettings) -> Result<Self, String> {
-        let depth = open_depth_model();
-        let segmenter = open_segmenter();
+        let (depth, depth_provider, depth_error) = open_depth_model();
+        let (segmenter, segmenter_provider, segmenter_error) = open_segmenter();
+        // Unit tests must not read or write the user's correction files.
+        let corrections = if cfg!(test) {
+            None
+        } else {
+            FileCorrections::open_default().map(Arc::new)
+        };
         let mut pipeline = AnalysisPipeline::open_default(AnalysisSettings::default())
             .map_err(|err| format!("analysis cache unavailable: {err}"))?;
         if let Some(model) = &depth {
@@ -225,10 +239,21 @@ impl RenderService {
             let objects: Arc<dyn ObjectSegmenter> = owned;
             pipeline = pipeline.with_segmenter(objects);
         }
+        if let Some(store) = &corrections {
+            let owned: Arc<FileCorrections> = Arc::clone(store);
+            let store: Arc<dyn CorrectionStore> = owned;
+            pipeline = pipeline.with_corrections(store);
+        }
         Ok(Self {
             pipeline,
             depth,
             segmenter,
+            corrections,
+            depth_provider,
+            depth_error,
+            segmenter_provider,
+            segmenter_error,
+            warmed: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             inner: Mutex::new(Inner {
                 settings,
                 renderer: None,
@@ -384,6 +409,11 @@ impl RenderService {
             let objects: Arc<dyn ObjectSegmenter> = owned;
             pipeline = pipeline.with_segmenter(objects);
         }
+        if let Some(store) = &self.corrections {
+            let owned: Arc<FileCorrections> = Arc::clone(store);
+            let store: Arc<dyn CorrectionStore> = owned;
+            pipeline = pipeline.with_corrections(store);
+        }
 
         let worker_path = path.clone();
         let worker_label = path.display().to_string();
@@ -531,8 +561,16 @@ impl RenderService {
                 // The renderer is created lazily, but an analysis that arrives
                 // while one exists is uploaded immediately so the next preview is
                 // already on the new wallpaper.
-                let scene_upload =
-                    scene_upload_from(inner.composite.as_ref(), &result.detail, &result.meta.scene);
+                let stored_corrections = self
+                    .corrections
+                    .as_ref()
+                    .and_then(|store| store.load(&result.meta.source.sha256));
+                let scene_upload = scene_upload_from(
+                    inner.composite.as_ref(),
+                    &result.detail,
+                    &result.meta.scene,
+                    stored_corrections.as_ref(),
+                );
                 let upload = if let Some(mut renderer) = inner.renderer.take() {
                     match renderer.set_wallpaper(&image, &maps, scene_upload.as_ref()) {
                         Ok(stats) => {
@@ -826,10 +864,15 @@ impl RenderService {
                 .map_err(|err| format!("the decoded image could not be converted: {err}"))?;
 
         let mut renderer = renderer;
+        let stored_corrections = self
+            .corrections
+            .as_ref()
+            .and_then(|store| store.load(&work.outcome.result.meta.source.sha256));
         let scene_upload = scene_upload_from(
             inner.composite.as_ref(),
             &work.outcome.result.detail,
             &work.outcome.result.meta.scene,
+            stored_corrections.as_ref(),
         );
         let upload = renderer
             .set_wallpaper(&image, &maps, scene_upload.as_ref())
@@ -868,6 +911,42 @@ impl RenderService {
             (wallpaper.path.clone(), wallpaper.monitor_id.clone())
         };
         self.start_analysis(path, monitor, CacheMode::Recompute)
+    }
+
+    /// Replaces the stored corrections for a wallpaper and re-analyses it.
+    ///
+    /// The corrections revision is part of the analysis cache key, so the re-analysis cannot
+    /// reuse the pre-edit scene.
+    ///
+    /// # Errors
+    ///
+    /// Returns a message when corrections storage is unavailable or the record cannot be saved.
+    pub fn set_corrections(&self, corrections: &SceneCorrections) -> Result<(), String> {
+        let store = self
+            .corrections
+            .as_ref()
+            .ok_or_else(|| "corrections storage is unavailable".to_owned())?;
+        store.save(corrections)?;
+        let selection = self.inner.lock().ok().and_then(|inner| {
+            inner
+                .wallpaper
+                .as_ref()
+                .map(|wallpaper| (wallpaper.path.clone(), wallpaper.monitor_id.clone()))
+        });
+        if let Some((path, monitor)) = selection {
+            // A running analysis is queued rather than rejected; the revision makes the next
+            // pass produce a different scene.
+            self.start_analysis(path, monitor, CacheMode::UseCache)?;
+        }
+        Ok(())
+    }
+
+    /// The corrections store root, for diagnostics.
+    #[must_use]
+    pub fn corrections_root(&self) -> Option<String> {
+        self.corrections
+            .as_ref()
+            .map(|store| store.root().display().to_string())
     }
 
     /// The selected source path and monitor, if anything is loaded.
@@ -964,6 +1043,12 @@ impl RenderService {
             }),
             "monitorId": inner.wallpaper.as_ref().and_then(|wallpaper| wallpaper.monitor_id.clone()),
             "analysis": analysis,
+            "corrections": inner.analysis.as_ref().and_then(|result| {
+                self.corrections
+                    .as_ref()
+                    .and_then(|store| store.load(&result.meta.source.sha256))
+            }),
+            "correctionsRoot": self.corrections_root(),
             "cacheRoot": self.pipeline.cache_root().display().to_string(),
             // The time this load took, including decode and texture upload. On a
             // cache hit `analysis.analysisMicros` is the historical map-building
@@ -1050,6 +1135,123 @@ impl RenderService {
         }))
     }
 
+    /// Model registry, on-disk state, activation and provider, as protocol JSON.
+    ///
+    /// # Errors
+    ///
+    /// Returns a message if the state lock is poisoned.
+    pub fn model_status_json(&self) -> Result<serde_json::Value, String> {
+        let store = dd_models::ModelStore::default_location();
+        let manifest = dd_models::Manifest::builtin();
+        let models = match (store.as_ref(), manifest.as_ref()) {
+            (Some(store), Ok(manifest)) => manifest
+                .models
+                .iter()
+                .map(|model| {
+                    let (active, provider, error) = match model.role {
+                        dd_models::ModelRole::Depth => (
+                            self.depth.is_some(),
+                            self.depth_provider.clone(),
+                            self.depth_error.clone(),
+                        ),
+                        dd_models::ModelRole::Segmentation => (
+                            self.segmenter.is_some(),
+                            self.segmenter_provider.clone(),
+                            self.segmenter_error.clone(),
+                        ),
+                        dd_models::ModelRole::Matting => (false, None, None),
+                    };
+                    let variants = model
+                        .variants
+                        .iter()
+                        .map(|variant| {
+                            let status = store.status(model, variant).ok();
+                            serde_json::json!({
+                                "id": variant.id,
+                                "label": variant.label,
+                                "note": variant.note,
+                                "totalBytes": variant.total_bytes(),
+                                "state": status
+                                    .as_ref()
+                                    .map_or("unknown", |status| variant_state_name(status.state)),
+                                "bytesPresent": status.as_ref().map(|status| status.bytes_present),
+                                "bytesExpected": status.as_ref().map(|status| status.bytes_expected),
+                                "files": variant.files.iter().map(|file| {
+                                    serde_json::json!({
+                                        "name": file.name,
+                                        "sizeBytes": file.size_bytes,
+                                        "sha256": file.sha256,
+                                    })
+                                }).collect::<Vec<_>>(),
+                            })
+                        })
+                        .collect::<Vec<_>>();
+                    serde_json::json!({
+                        "id": model.id,
+                        "name": model.name,
+                        "purpose": model.purpose,
+                        "role": match model.role {
+                            dd_models::ModelRole::Depth => "depth",
+                            dd_models::ModelRole::Segmentation => "segmentation",
+                            dd_models::ModelRole::Matting => "matting",
+                        },
+                        "required": model.required,
+                        "revision": model.revision,
+                        "upstream": model.upstream,
+                        "repository": model.repository,
+                        "license": {
+                            "code": model.license.code,
+                            "weights": model.license.weights,
+                            "commercialUse": model.license.commercial_use,
+                            "redistribution": model.license.redistribution,
+                            "attribution": model.license.attribution,
+                        },
+                        "defaultVariant": model.default_variant,
+                        "active": active,
+                        "provider": provider,
+                        "error": error,
+                        "variants": variants,
+                    })
+                })
+                .collect::<Vec<_>>(),
+            _ => Vec::new(),
+        };
+        Ok(serde_json::json!({
+            "root": store.as_ref().map(|store| store.root().display().to_string()),
+            "models": models,
+            "warmedUp": self
+                .warmed
+                .load(std::sync::atomic::Ordering::Relaxed),
+        }))
+    }
+
+    /// Loads the models' sessions and runs one tiny inference so the first wallpaper analysis
+    /// does not pay the cold cost.
+    ///
+    /// Safe to call from a background thread: the sessions are mutex-guarded, so a concurrent
+    /// analysis simply serialises behind the warm-up.
+    pub fn warm_models(&self) {
+        let started = Instant::now();
+        let rgb = vec![128_u8; 64 * 36 * 3];
+        if let Some(depth) = &self.depth
+            && let Err(err) = depth.estimate(&rgb, 64, 36)
+        {
+            tracing::warn!(target: "discodesk_engine", error = %err, "depth warm-up failed");
+        }
+        if let Some(segmenter) = &self.segmenter
+            && let Err(err) = segmenter.proposals(&rgb, 64, 36, 64, 36)
+        {
+            tracing::warn!(target: "discodesk_engine", error = %err, "segmenter warm-up failed");
+        }
+        self.warmed
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        tracing::info!(
+            target: "discodesk_engine",
+            warmup_ms = started.elapsed().as_millis() as u64,
+            "model warm-up complete"
+        );
+    }
+
     /// Stops the worker and drops the GPU device.
     pub fn shutdown(&self) {
         if let Ok(mut slot) = self.job.lock()
@@ -1108,6 +1310,31 @@ impl Drop for RenderService {
     }
 }
 
+/// Converts a validated wire payload into the analysis crate's correction record.
+pub(crate) fn corrections_from(payload: &dd_ipc::SetSceneCorrectionsPayload) -> SceneCorrections {
+    SceneCorrections {
+        version: dd_analysis::CORRECTIONS_VERSION,
+        source_sha256: payload.source_sha256.clone(),
+        objects: payload
+            .objects
+            .iter()
+            .map(|object| dd_analysis::ObjectCorrection {
+                id: object.id,
+                visible: object.visible,
+                protected: object.protected,
+                layer: object.layer.map(|layer| match layer {
+                    dd_ipc::SceneLayerWire::Foreground => SceneLayer::Foreground,
+                    dd_ipc::SceneLayerWire::Middle => SceneLayer::Middle,
+                    dd_ipc::SceneLayerWire::Background => SceneLayer::Background,
+                    dd_ipc::SceneLayerWire::Uncertain => SceneLayer::Uncertain,
+                }),
+                motion_enabled: object.motion_enabled,
+                intensity: object.intensity,
+            })
+            .collect(),
+    }
+}
+
 /// Maps the analysed scene and its composite onto the renderer's scene upload.
 ///
 /// Only extracted, eligible, visible objects are sent; they are ordered back to front so the
@@ -1118,6 +1345,7 @@ pub(crate) fn scene_upload_from(
     composite: Option<&dd_analysis::SceneComposite>,
     detail: &dd_analysis::MapPlane,
     scene: &dd_analysis::SceneMeta,
+    corrections: Option<&SceneCorrections>,
 ) -> Option<SceneUpload> {
     let composite = composite?;
     if composite.layers.is_empty() {
@@ -1146,9 +1374,11 @@ pub(crate) fn scene_upload_from(
                 _ => RenderLayer::Background,
             },
             depth: object.median_depth,
-            enabled: true,
+            enabled: object.motion.eligible(),
             protected: object.protected,
-            intensity: 1.0,
+            intensity: corrections
+                .and_then(|corrections| corrections.intensity(object.id))
+                .unwrap_or(1.0),
         })
         .collect();
     objects.sort_by_key(|object| object.depth);
@@ -1221,25 +1451,79 @@ const SEGMENTER_MODEL_ID: &str = "slimsam-77-uniform";
 /// Both files must be installed at the pinned revision. A missing model, a missing DirectML
 /// runtime or a corrupt file leaves the scene empty with no warning at analysis time; the
 /// engine logs why once at startup.
-fn open_segmenter() -> Option<Arc<dd_inference::SlimSam>> {
+fn open_segmenter() -> (
+    Option<Arc<dd_inference::SlimSam>>,
+    Option<String>,
+    Option<String>,
+) {
     if cfg!(test) {
-        return None;
+        return (None, None, None);
     }
-    let store = dd_models::ModelStore::default_location()?;
-    let manifest = dd_models::Manifest::builtin().ok()?;
-    let model = manifest.require_model(SEGMENTER_MODEL_ID).ok()?;
-    let variant = model.default_variant().ok()?;
-    if store.status(model, variant).ok()?.state != dd_models::VariantState::Installed {
-        return None;
+    let Some(store) = dd_models::ModelStore::default_location() else {
+        return (
+            None,
+            None,
+            Some("no model directory is available".to_owned()),
+        );
+    };
+    let manifest = match dd_models::Manifest::builtin() {
+        Ok(manifest) => manifest,
+        Err(err) => {
+            return (
+                None,
+                None,
+                Some(format!("the model manifest is invalid: {err}")),
+            );
+        }
+    };
+    let model = match manifest.require_model(SEGMENTER_MODEL_ID) {
+        Ok(model) => model,
+        Err(err) => {
+            return (
+                None,
+                None,
+                Some(format!("the segmenter is not in the manifest: {err}")),
+            );
+        }
+    };
+    let variant = match model.default_variant() {
+        Ok(variant) => variant,
+        Err(err) => {
+            return (
+                None,
+                None,
+                Some(format!("the segmenter variant is invalid: {err}")),
+            );
+        }
+    };
+    if !store
+        .status(model, variant)
+        .is_ok_and(|status| status.state == dd_models::VariantState::Installed)
+    {
+        return (None, None, None);
     }
-    let encoder = variant
+    let Some(encoder) = variant
         .files
         .iter()
-        .find(|file| file.name.starts_with("vision_encoder"))?;
-    let decoder = variant
+        .find(|file| file.name.starts_with("vision_encoder"))
+    else {
+        return (
+            None,
+            None,
+            Some("the encoder file is missing from the manifest".to_owned()),
+        );
+    };
+    let Some(decoder) = variant
         .files
         .iter()
-        .find(|file| file.name.starts_with("prompt_encoder_mask_decoder"))?;
+        .find(|file| file.name.starts_with("prompt_encoder_mask_decoder"))
+    else {
+        return (
+            None,
+            None,
+            Some("the decoder file is missing from the manifest".to_owned()),
+        );
+    };
     let started = Instant::now();
     match dd_inference::SlimSam::open_best(
         &store.file_path(model, encoder),
@@ -1254,7 +1538,8 @@ fn open_segmenter() -> Option<Arc<dd_inference::SlimSam>> {
                 loaded_ms = started.elapsed().as_millis() as u64,
                 "segmenter ready"
             );
-            Some(Arc::new(segmenter))
+            let provider = segmenter.provider().name().to_owned();
+            (Some(Arc::new(segmenter)), Some(provider), None)
         }
         Err(err) => {
             tracing::warn!(
@@ -1262,7 +1547,7 @@ fn open_segmenter() -> Option<Arc<dd_inference::SlimSam>> {
                 error = %err,
                 "segmenter could not be opened; the scene will be empty"
             );
-            None
+            (None, None, Some(err.to_string()))
         }
     }
 }
@@ -1276,23 +1561,66 @@ const DEPTH_MODEL_ID: &str = "depth-anything-v2-small";
 /// and the cache key records that, so installing the model invalidates old results instead
 /// of mixing them. An unusable model (missing DirectML runtime, corrupt file, unsupported
 /// provider) is also a fallback, not a startup failure: a wallpaper must still render.
-fn open_depth_model() -> Option<Arc<dd_inference::DepthAnything>> {
+fn open_depth_model() -> (
+    Option<Arc<dd_inference::DepthAnything>>,
+    Option<String>,
+    Option<String>,
+) {
     // Unit tests must not depend on a 95 MiB model, a GPU or the DirectML runtime being
     // present on the developer machine. The model path is covered by the probe and by the
     // live engine run recorded in docs/IMPLEMENTATION_STATE.md.
     if cfg!(test) {
-        return None;
+        return (None, None, None);
     }
-    let store = dd_models::ModelStore::default_location()?;
-    let manifest = dd_models::Manifest::builtin().ok()?;
-    let model = manifest.require_model(DEPTH_MODEL_ID).ok()?;
-    let variant = model.default_variant().ok()?;
+    let Some(store) = dd_models::ModelStore::default_location() else {
+        return (
+            None,
+            None,
+            Some("no model directory is available".to_owned()),
+        );
+    };
+    let manifest = match dd_models::Manifest::builtin() {
+        Ok(manifest) => manifest,
+        Err(err) => {
+            return (
+                None,
+                None,
+                Some(format!("the model manifest is invalid: {err}")),
+            );
+        }
+    };
+    let model = match manifest.require_model(DEPTH_MODEL_ID) {
+        Ok(model) => model,
+        Err(err) => {
+            return (
+                None,
+                None,
+                Some(format!("the depth model is not in the manifest: {err}")),
+            );
+        }
+    };
+    let variant = match model.default_variant() {
+        Ok(variant) => variant,
+        Err(err) => {
+            return (
+                None,
+                None,
+                Some(format!("the depth variant is invalid: {err}")),
+            );
+        }
+    };
     if variant.files.len() != 1 {
-        return None;
+        return (
+            None,
+            None,
+            Some("the depth variant must have exactly one file".to_owned()),
+        );
     }
-    let status = store.status(model, variant).ok()?;
-    if status.state != dd_models::VariantState::Installed {
-        return None;
+    if !store
+        .status(model, variant)
+        .is_ok_and(|status| status.state == dd_models::VariantState::Installed)
+    {
+        return (None, None, None);
     }
     let path = store.file_path(model, &variant.files[0]);
     let started = Instant::now();
@@ -1305,7 +1633,8 @@ fn open_depth_model() -> Option<Arc<dd_inference::DepthAnything>> {
                 loaded_ms = started.elapsed().as_millis() as u64,
                 "depth model ready"
             );
-            Some(Arc::new(adapter))
+            let provider = adapter.provider().name().to_owned();
+            (Some(Arc::new(adapter)), Some(provider), None)
         }
         Err(err) => {
             tracing::warn!(
@@ -1313,8 +1642,18 @@ fn open_depth_model() -> Option<Arc<dd_inference::DepthAnything>> {
                 error = %err,
                 "depth model could not be opened; the heuristic will be used"
             );
-            None
+            (None, None, Some(err.to_string()))
         }
+    }
+}
+
+/// A stable wire name for a variant's on-disk state.
+fn variant_state_name(state: dd_models::VariantState) -> &'static str {
+    match state {
+        dd_models::VariantState::Missing => "missing",
+        dd_models::VariantState::Partial => "partial",
+        dd_models::VariantState::Installed => "installed",
+        dd_models::VariantState::Corrupt => "corrupt",
     }
 }
 

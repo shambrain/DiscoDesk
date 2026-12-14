@@ -119,6 +119,21 @@ export interface CompositeView {
   objects: CompositeObjectView[];
 }
 
+export interface SceneCorrectionsView {
+  sourceSha256: string;
+  objects: SceneCorrection[];
+}
+
+/** One object's non-destructive user overrides. */
+export interface SceneCorrection {
+  id: number;
+  visible?: boolean;
+  protected?: boolean;
+  layer?: SceneLayer;
+  motionEnabled?: boolean;
+  intensity?: number;
+}
+
 export interface SceneView {
   kind: 'model' | 'user' | 'none';
   modelId?: string;
@@ -154,6 +169,8 @@ export interface AnalysisView {
   scene: SceneView;
   /** Extraction and background reconstruction, when the engine produced it. */
   composite?: CompositeView;
+  /** Stored user corrections for this source, when the engine has any. */
+  corrections?: SceneCorrectionsView;
 }
 
 export interface RenderView {
@@ -393,6 +410,7 @@ export function describeAnalysis(raw: unknown): AnalysisView {
       : [],
     scene: mergeExtraction(scene, composite),
     composite,
+    corrections: readCorrections(raw.corrections),
   };
 }
 
@@ -542,6 +560,53 @@ export function readComposite(raw: unknown): CompositeView | undefined {
     buildMs: (readNumber(raw, 'buildMicros') ?? 0) / 1000,
     layers: readNumber(raw, 'layers') ?? 0,
     objects,
+  };
+}
+
+/** Reads the stored corrections the engine reported. */
+export function readCorrections(raw: unknown): SceneCorrectionsView | undefined {
+  if (!isRecord(raw)) {
+    return undefined;
+  }
+  const sourceSha256 = typeof raw.sourceSha256 === 'string' ? raw.sourceSha256 : '';
+  if (!/^[0-9a-f]{64}$/i.test(sourceSha256)) {
+    return undefined;
+  }
+  const objects = Array.isArray(raw.objects)
+    ? raw.objects
+        .filter(isRecord)
+        .map(readCorrection)
+        .filter((object): object is SceneCorrection => object !== undefined)
+        .slice(0, 255)
+    : [];
+  return { sourceSha256, objects };
+}
+
+function readCorrection(raw: Record<string, unknown>): SceneCorrection | undefined {
+  const id = readNumber(raw, 'id');
+  if (id === null || !Number.isInteger(id) || id < 1) {
+    return undefined;
+  }
+  const visible = raw.visible === true ? true : raw.visible === false ? false : undefined;
+  const protectedFlag =
+    raw.protected === true ? true : raw.protected === false ? false : undefined;
+  const motionEnabled =
+    raw.motionEnabled === true ? true : raw.motionEnabled === false ? false : undefined;
+  const layer =
+    raw.layer === 'foreground' ||
+    raw.layer === 'middle' ||
+    raw.layer === 'background' ||
+    raw.layer === 'uncertain'
+      ? raw.layer
+      : undefined;
+  const intensity = readNumber(raw, 'intensity');
+  return {
+    id,
+    visible,
+    protected: protectedFlag,
+    layer,
+    motionEnabled,
+    intensity: intensity === null ? undefined : Math.min(1, Math.max(0, intensity)),
   };
 }
 

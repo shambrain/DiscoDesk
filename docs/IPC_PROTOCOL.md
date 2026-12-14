@@ -215,6 +215,8 @@ Names are part of the protocol and must not change within a version.
 | `SetRenderSettings` | see §6.3 | **Implemented (Gate 2)**: all values finite and `0..=1`; fps one of 15/24/30/60 |
 | `GetRenderTelemetry` | — | **Implemented (Gate 2)**: adapter, timings, motion budget, audio state |
 | `GetPreviewFrame` | `{quality?}` | **Implemented (Gate 2)**: one engine-rendered JPEG, see §6.3 |
+| `SetSceneCorrections` | `{sourceSha256, objects}` | **Implemented (Phase 6)**: validates, stores atomically, re-analyses |
+| `GetModelStatus` | - | **Implemented (Phase 7)**: registry, on-disk state, active provider, errors |
 | `StartDesktopHost` | — | **Implemented (Gate 3)**: hosts the wallpaper behind the desktop icons; opt-in |
 | `StopDesktopHost` | — | **Implemented (Gate 3)**: stops hosting and restores the normal desktop |
 | `GetDesktopHostStatus` | — | **Implemented (Gate 3)**: running, monitors, frames, `visible`, events |
@@ -389,6 +391,23 @@ client must show warnings rather than presenting a fallback as model output.
 The profile scales the explicit values; it never overrides the reviewed 2% parallax and 1%
 breathing caps. A payload without `profile` is treated as `custom`, so an older client keeps
 exactly the values it sent.
+
+`SetSceneCorrections` replaces the stored, non-destructive overrides for one source image:
+
+```json
+{
+  "sourceSha256": "460ddf84…",
+  "objects": [
+    { "id": 1, "visible": true, "protected": true, "layer": "foreground",
+      "motionEnabled": false, "intensity": 0.3 }
+  ]
+}
+```
+
+Every object field is optional; an absent field keeps the model's answer. The engine validates
+the hash, the ids and the intensity, writes the record atomically, and re-analyses the current
+wallpaper. A correction for an object the new scene does not contain is reported in `warnings`
+and ignored. `GetAnalysis` returns the stored record as `corrections` (or `null`).
 
 `GetRenderTelemetry` returns the adapter, the motion budget actually in force, the
 bounded timing percentiles and the audio state the renderer last saw:

@@ -256,7 +256,28 @@ objects, **6 cutouts**, 14.1% of the frame reconstructed, composite build **287-
 extracted. Diagnostic PNGs (background plate, static recomposition, original, detail labels)
 are written only when `DD_DUMP_COMPOSITE` names a directory.
 
-## 10. Not done
+## 10. User corrections
+
+Corrections are stored separately from the model result, keyed by the **source image SHA-256** and
+the **stable object id**. The analysis pipeline applies them after segmentation and folds a
+corrections revision into the cache key, so an edit cannot reuse the pre-edit scene.
+
+A correction may change visibility, protection, the compositing layer, whether an object may
+move, and its motion intensity. Protection always wins over a motion request. A correction that
+names an object the new scene does not contain is reported as stale and ignored; it is never
+transferred to a different object by position or area.
+
+Files live under `%LOCALAPPDATA%\DiscoDesk\corrections\<sha256>.json`. Writes go to a temporary
+file, `sync_all`, then rename, so a crash cannot leave a half-written record. An unreadable or
+malformed record is treated as "no corrections" and reported; it never blocks the wallpaper.
+
+The Studio exposes these as per-object controls with client-side undo/redo and "reset to AI",
+and the engine re-analyses on save because the revision changed the key.
+
+**Not implemented yet:** painting and erasing a mask. The editor changes object attributes, not
+pixels; the AI mask remains the only mask. That is why acceptance gate AI-S7 is partial.
+
+## 11. Not done
 
 - Audio-to-object motion profiles (calm/balanced/expressive/custom) and the Studio mask editor
   are not implemented yet. The renderer already accepts per-object eligibility and intensity,
@@ -266,9 +287,14 @@ are written only when `DD_DUMP_COMPOSITE` names a directory.
   downgrade when a fill looks flat over a busy background.
 - Semantic labels: every object is `"object"`; no classifier has been selected or licensed.
 - Manual mask correction, object selection and mask overlays in the Studio. The panel lists the
-  scene objects with confidence, layer, depth statistics, motion state and extraction state,
-  but there is no editing yet.
+  scene objects with confidence, layer, depth statistics, motion state and extraction state, and
+  lets the user change visibility, protection, layer, motion and intensity with undo/redo and
+  reset-to-AI. Painting or erasing mask pixels is not implemented.
 - A user-visible provider/quality setting; today the models are used when installed.
+- Model installation and removal from the Studio. The manager reports real state, digests,
+  provider and errors, but does not download or delete anything yet.
+- Hash verification on demand (the manager reports the pinned digest and the on-disk length, not
+  a recomputed hash of every installed file).
 - Model download UI and first-run acquisition (the local models were installed by copying the
   verified downloads, not by a silent network fetch inside the app).
 - Session warm-up at startup, so the first analysis does not pay the cold inference.

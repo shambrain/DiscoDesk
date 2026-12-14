@@ -127,6 +127,16 @@ struct Cli {
     #[arg(long, value_name = "PATH")]
     select: Option<String>,
 
+    /// Replace the stored scene corrections for the selected wallpaper. JSON:
+    /// {"sourceSha256":"...","objects":[{"id":1,"protected":true}]}
+    #[arg(long, value_name = "JSON")]
+    corrections: Option<String>,
+
+    /// Read the corrections JSON from a file instead of the shell. Avoids quoting problems
+    /// on Windows.
+    #[arg(long, value_name = "PATH")]
+    corrections_file: Option<String>,
+
     /// Start desktop hosting, print the status, then exit.
     #[arg(long)]
     host_start: bool,
@@ -146,6 +156,10 @@ struct Cli {
     /// Print the dock status and exit.
     #[arg(long)]
     dock_status: bool,
+
+    /// Print the model registry, disk state and active providers, then exit.
+    #[arg(long)]
+    models: bool,
 
     /// Set the dock edge (bottom, top, left, right) before starting or printing.
     #[arg(long, value_name = "EDGE")]
@@ -202,6 +216,24 @@ fn run(cli: &Cli, endpoint: &str) -> Result<ExitCode, String> {
             print_response(cli.json, &selected);
             return Ok(ExitCode::SUCCESS);
         }
+    }
+
+    if cli.corrections.is_some() || cli.corrections_file.is_some() {
+        let json = if let Some(path) = &cli.corrections_file {
+            std::fs::read_to_string(path).map_err(|err| format!("could not read {path}: {err}"))?
+        } else {
+            cli.corrections.clone().unwrap_or_default()
+        };
+        let payload: Value = serde_json::from_str(&json)
+            .map_err(|err| format!("corrections are not valid JSON: {err}"))?;
+        let response = request(
+            transport.as_mut(),
+            request_id,
+            "SetSceneCorrections",
+            Some(payload),
+        )?;
+        print_response(cli.json, &response);
+        return Ok(ExitCode::SUCCESS);
     }
 
     if cli.host_start || cli.host_stop || cli.host_status {
@@ -341,6 +373,11 @@ fn run(cli: &Cli, endpoint: &str) -> Result<ExitCode, String> {
     }
     if cli.render {
         let response = request(transport.as_mut(), request_id, "GetRenderTelemetry", None)?;
+        print_response(cli.json, &response);
+        return Ok(ExitCode::SUCCESS);
+    }
+    if cli.models {
+        let response = request(transport.as_mut(), request_id, "GetModelStatus", None)?;
         print_response(cli.json, &response);
         return Ok(ExitCode::SUCCESS);
     }

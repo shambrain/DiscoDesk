@@ -31,6 +31,7 @@
 
 pub mod cache;
 pub mod composite;
+pub mod corrections;
 pub mod decode;
 pub mod error;
 pub mod heuristic;
@@ -41,6 +42,9 @@ pub mod scene;
 pub use cache::{AnalysisCache, CachedEntry, DEFAULT_BUDGET_BYTES};
 pub use composite::{
     MAX_HOLE_FRACTION, ObjectLayer, ObjectQuality, SceneComposite, build_composite, quality_by_id,
+};
+pub use corrections::{
+    CORRECTIONS_VERSION, CorrectionStore, MAX_CORRECTIONS, ObjectCorrection, SceneCorrections,
 };
 pub use decode::{DecodedImage, MAX_SOURCE_PIXELS, check_pixel_budget, decode};
 pub use error::AnalysisError;

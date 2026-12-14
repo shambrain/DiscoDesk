@@ -561,10 +561,13 @@ fn build_sessions(
             &work.outcome.result.meta.scene,
         )
         .ok();
+        // The pipeline has already applied stored corrections to the scene. The per-object
+        // intensity override is not carried into the desktop path yet; it is documented.
         let scene_upload = crate::render::scene_upload_from(
             composite.as_ref(),
             &work.outcome.result.detail,
             &work.outcome.result.meta.scene,
+            None,
         );
         let upload = renderer
             .upload(&mut view, &image, &maps, scene_upload.as_ref())

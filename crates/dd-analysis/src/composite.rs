@@ -407,6 +407,7 @@ fn motion_reason(state: MotionState) -> &'static str {
         MotionState::LowConfidence => "the mask is not trustworthy enough",
         MotionState::SparseDepth => "too little depth evidence",
         MotionState::TooLarge => "the object covers too much of the frame",
+        MotionState::UserDisabled => "turned off by the user",
     }
 }
 

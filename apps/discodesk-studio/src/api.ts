@@ -5,7 +5,7 @@
  * without a Tauri runtime.
  */
 import { invoke } from '@tauri-apps/api/core';
-import type { RenderSettings } from './wallpaper';
+import type { RenderSettings, SceneCorrection } from './wallpaper';
 
 /** Asks the Rust side for the current engine view. */
 export async function fetchEngineStatus(): Promise<unknown> {
@@ -45,9 +45,22 @@ export async function fetchRenderTelemetry(): Promise<unknown> {
   return invoke<unknown>('render_telemetry');
 }
 
+/** Asks the engine for the model registry, disk state and active providers. */
+export async function fetchModelStatus(): Promise<unknown> {
+  return invoke<unknown>('model_status');
+}
+
 /** Sends render settings to the engine. */
 export async function saveRenderSettings(settings: RenderSettings): Promise<unknown> {
   return invoke<unknown>('set_render_settings', { settings });
+}
+
+/** Replaces the stored, non-destructive corrections for the selected wallpaper. */
+export async function setSceneCorrections(
+  sourceSha256: string,
+  objects: SceneCorrection[],
+): Promise<unknown> {
+  return invoke<unknown>('set_scene_corrections', { sourceSha256, objects });
 }
 
 /** Asks the engine for one preview frame rendered by its GPU renderer. */

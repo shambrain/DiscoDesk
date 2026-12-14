@@ -158,8 +158,46 @@ pub async fn set_render_settings(
     .await
 }
 
-/// Renderer state, adapter and frame timings.
+/// Replaces the stored scene corrections for the selected wallpaper.
 ///
+/// The payload is validated here as well as in the engine: the Studio is a separate process and
+/// must not rely on the engine being the only thing that can send it bad values.
+///
+/// # Errors
+///
+/// Returns an error string for a malformed record or when the exchange fails.
+#[tauri::command]
+pub async fn set_scene_corrections(
+    state: State<'_, StudioState>,
+    source_sha256: String,
+    objects: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    let payload = serde_json::json!({ "sourceSha256": source_sha256, "objects": objects });
+    let payload: dd_ipc::SetSceneCorrectionsPayload = serde_json::from_value(payload)
+        .map_err(|err| format!("corrections are not valid: {err}"))?;
+    payload.validate().map_err(|err| err.to_string())?;
+    blocking(&state, move |client| {
+        client
+            .set_scene_corrections(&payload)
+            .map_err(|err| err.to_string())
+    })
+    .await
+}
+
+/// The model registry, on-disk state and active execution providers.
+///
+/// # Errors
+///
+/// Returns an error string when the exchange fails.
+#[tauri::command]
+pub async fn model_status(state: State<'_, StudioState>) -> Result<serde_json::Value, String> {
+    blocking(&state, |client| {
+        client.model_status().map_err(|err| err.to_string())
+    })
+    .await
+}
+
+/// Renderer state, adapter and frame timings.
 /// # Errors
 ///
 /// Returns an error string when the exchange fails.

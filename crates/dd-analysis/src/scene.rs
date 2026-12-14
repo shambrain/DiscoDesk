@@ -114,6 +114,8 @@ pub enum MotionState {
     SparseDepth,
     /// Moving it would expose more reconstructed background than is safe.
     TooLarge,
+    /// The user turned motion off for this object.
+    UserDisabled,
 }
 
 impl MotionState {

@@ -874,6 +874,22 @@ scene integration, Studio surfaces and desktop validation have not started.** Bi
   `silent=true`. A synthetic 60 Hz vs 4 kHz tone did not separate into distinct bands on that
   device (broadband values for both), so per-band separation remains unit-tested rather than
   live-demonstrated on this hardware.
+- **Non-destructive scene corrections (BUILD E, partial).** Corrections are a separate record
+  keyed by source SHA-256 and stable object id, applied after segmentation, with their revision
+  folded into the cache key. A correction can change visibility, protection, layer, motion and
+  intensity; protection wins over a motion request; a stale id is reported and ignored. Files
+  are written atomically under `%LOCALAPPDATA%\DiscoDesk\corrections`. The Studio has per-object
+  controls, client-side undo/redo and reset-to-AI. Live verification on the reference wallpaper:
+  protect + foreground + motion-off applied (`protected=true`, `layer=foreground`,
+  `motion=userDisabled`), survived a full engine restart, and reset returned to
+  (`protected=false`, `layer=background`, `motion=eligible`). Mask painting/erasing is **not**
+  implemented; AI-S7 is partial.
+- **Model manager and warm-up (BUILD F, partial).** `GetModelStatus` reports each manifest model's
+  role, revision, license, variants, per-file sizes and digests, on-disk state, active flag,
+  execution provider and open error. Live: both models `installed` at the exact byte counts
+  (depth 99,060,839; SlimSAM 39,833,906) and `active` on `DirectMLExecutionProvider`, warmed up
+  on a background thread at startup. A Studio Models panel shows the same facts. Explicit
+  install/removal and hash verification actions are not wired to the UI yet.
 
 ### 13.3 Not done
 

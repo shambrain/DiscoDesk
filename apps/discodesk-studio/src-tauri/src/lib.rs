@@ -68,6 +68,8 @@ pub fn run() {
             commands::select_wallpaper,
             commands::analyze_wallpaper,
             commands::set_render_settings,
+            commands::set_scene_corrections,
+            commands::model_status,
             commands::render_telemetry,
             commands::preview_frame,
             commands::visualizer_frame,

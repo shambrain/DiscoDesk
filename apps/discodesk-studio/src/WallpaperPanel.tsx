@@ -18,6 +18,7 @@ import {
   fetchWallpapers,
   saveRenderSettings,
   selectWallpaper,
+  setSceneCorrections,
   startDesktopHost,
   stopDesktopHost,
 } from './api';
@@ -36,10 +37,30 @@ import {
   type PreviewView,
   type RenderSettings,
   type RenderView,
+  type SceneCorrection,
   type SceneLayer,
   type SceneMotion,
   type WallpaperView,
 } from './wallpaper';
+
+/** Merges one override into the correction list, dropping empty records. */
+function mergeCorrection(
+  list: SceneCorrection[],
+  id: number,
+  patch: Partial<SceneCorrection>,
+): SceneCorrection[] {
+  const existing = list.find((correction) => correction.id === id) ?? { id };
+  const merged: SceneCorrection = { ...existing, ...patch };
+  const cleaned: SceneCorrection = { id };
+  if (merged.visible !== undefined) cleaned.visible = merged.visible;
+  if (merged.protected !== undefined) cleaned.protected = merged.protected;
+  if (merged.layer !== undefined) cleaned.layer = merged.layer;
+  if (merged.motionEnabled !== undefined) cleaned.motionEnabled = merged.motionEnabled;
+  if (merged.intensity !== undefined) cleaned.intensity = merged.intensity;
+  const others = list.filter((correction) => correction.id !== id);
+  const hasOverride = Object.keys(cleaned).length > 1;
+  return (hasOverride ? [...others, cleaned] : others).sort((a, b) => a.id - b.id);
+}
 
 /** Human text for a compositing layer. These are motion layers, not semantic classes. */
 function layerLabel(layer: SceneLayer): string {
@@ -135,6 +156,9 @@ export default function WallpaperPanel(): React.JSX.Element {
   const [settings, setSettings] = useState<RenderSettings>(defaultRenderSettings);
   const [controlError, setControlError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [corrections, setCorrections] = useState<SceneCorrection[]>([]);
+  const [history, setHistory] = useState<SceneCorrection[][]>([]);
+  const [historyIndex, setHistoryIndex] = useState(-1);
 
   const slowInFlight = useRef(false);
   const fastInFlight = useRef(false);
@@ -264,6 +288,87 @@ export default function WallpaperPanel(): React.JSX.Element {
     }
   };
 
+  // --- Non-destructive scene corrections ------------------------------------------------
+  //
+  // The engine stores one record per source hash and re-analyses when it changes, so a
+  // correction survives a restart and a reanalysis. The local history exists only for undo;
+  // it is reset when the selected source changes, never when the engine confirms a save.
+  const correctionSource = analysis.corrections?.sourceSha256 ?? analysis.sha256;
+  const lastCorrectionSource = useRef<string | undefined>(undefined);
+
+  useEffect(() => {
+    if (analysis.sha256 === lastCorrectionSource.current) {
+      return;
+    }
+    lastCorrectionSource.current = analysis.sha256;
+    const initial = analysis.corrections?.objects ?? [];
+    setCorrections(initial);
+    setHistory([initial]);
+    setHistoryIndex(0);
+  }, [analysis.sha256, analysis.corrections]);
+
+  const persistCorrections = useCallback(
+    async (next: SceneCorrection[]): Promise<void> => {
+      if (!correctionSource) {
+        return;
+      }
+      try {
+        const raw = await setSceneCorrections(correctionSource, next);
+        setAnalysis(describeAnalysis(raw));
+        setControlError(null);
+      } catch (error) {
+        setControlError(describeControlError(error));
+      }
+    },
+    [correctionSource],
+  );
+
+  const recordCorrections = (next: SceneCorrection[]): void => {
+    setCorrections(next);
+    const trimmed = history.slice(0, historyIndex + 1);
+    const nextHistory = [...trimmed, next];
+    setHistory(nextHistory);
+    setHistoryIndex(nextHistory.length - 1);
+    void persistCorrections(next);
+  };
+
+  const applyCorrection = (id: number, patch: Partial<SceneCorrection> | null): void => {
+    const next =
+      patch === null
+        ? corrections.filter((correction) => correction.id !== id)
+        : mergeCorrection(corrections, id, patch);
+    recordCorrections(next);
+  };
+
+  const undoCorrections = (): void => {
+    if (historyIndex <= 0) {
+      return;
+    }
+    const snapshot = history[historyIndex - 1];
+    if (snapshot === undefined) {
+      return;
+    }
+    setHistoryIndex(historyIndex - 1);
+    setCorrections(snapshot);
+    void persistCorrections(snapshot);
+  };
+
+  const redoCorrections = (): void => {
+    if (historyIndex >= history.length - 1) {
+      return;
+    }
+    const snapshot = history[historyIndex + 1];
+    if (snapshot === undefined) {
+      return;
+    }
+    setHistoryIndex(historyIndex + 1);
+    setCorrections(snapshot);
+    void persistCorrections(snapshot);
+  };
+
+  const correctionFor = (id: number): SceneCorrection | undefined =>
+    corrections.find((correction) => correction.id === id);
+
   const selected = wallpapers.sources.find((source) => source.path === wallpapers.selectedPath);
 
   return (
@@ -383,6 +488,27 @@ export default function WallpaperPanel(): React.JSX.Element {
                 : ''}
             </span>
           </div>
+          <div className="scene__actions">
+            <button
+              type="button"
+              className="button button--quiet"
+              onClick={undoCorrections}
+              disabled={historyIndex <= 0}
+            >
+              Undo
+            </button>
+            <button
+              type="button"
+              className="button button--quiet"
+              onClick={redoCorrections}
+              disabled={historyIndex >= history.length - 1}
+            >
+              Redo
+            </button>
+            <span className="scene__note">
+              Corrections are stored for this image and survive reanalysis.
+            </span>
+          </div>
           <ul className="scene__list">
             {analysis.scene.objects.map((object) => (
               <li className="scene__object" key={object.id}>
@@ -402,6 +528,82 @@ export default function WallpaperPanel(): React.JSX.Element {
                     not extracted: {object.extractionReason || 'no cutout'}
                   </span>
                 ) : null}
+                <div className="scene__edit">
+                  <label className="control control--toggle">
+                    <input
+                      type="checkbox"
+                      checked={object.visible}
+                      onChange={(event) =>
+                        applyCorrection(object.id, { visible: event.target.checked })
+                      }
+                    />
+                    <span>Visible</span>
+                  </label>
+                  <label className="control control--toggle">
+                    <input
+                      type="checkbox"
+                      checked={object.protected}
+                      onChange={(event) =>
+                        applyCorrection(object.id, { protected: event.target.checked })
+                      }
+                    />
+                    <span>Protect</span>
+                  </label>
+                  <label className="control">
+                    <span className="control__label">Layer</span>
+                    <select
+                      className="control__select"
+                      value={object.layer}
+                      onChange={(event) =>
+                        applyCorrection(object.id, {
+                          layer: event.target.value as SceneLayer,
+                        })
+                      }
+                    >
+                      <option value="foreground">Foreground</option>
+                      <option value="middle">Middle</option>
+                      <option value="background">Background</option>
+                      <option value="uncertain">Uncertain</option>
+                    </select>
+                  </label>
+                  <label className="control control--toggle">
+                    <input
+                      type="checkbox"
+                      checked={object.motion === 'eligible'}
+                      disabled={object.protected}
+                      onChange={(event) =>
+                        applyCorrection(object.id, { motionEnabled: event.target.checked })
+                      }
+                    />
+                    <span>Move</span>
+                  </label>
+                  <label className="slider">
+                    <span className="slider__label">
+                      Intensity
+                      <span className="slider__value mono">
+                        {(correctionFor(object.id)?.intensity ?? 1).toFixed(2)}
+                      </span>
+                    </span>
+                    <input
+                      type="range"
+                      min={0}
+                      max={1}
+                      step={0.05}
+                      value={correctionFor(object.id)?.intensity ?? 1}
+                      disabled={object.motion !== 'eligible'}
+                      onChange={(event) =>
+                        applyCorrection(object.id, { intensity: Number(event.target.value) })
+                      }
+                    />
+                  </label>
+                  <button
+                    type="button"
+                    className="button button--quiet"
+                    onClick={() => applyCorrection(object.id, null)}
+                  >
+                    Reset to AI
+                  </button>
+                </div>
               </li>
             ))}
           </ul>
